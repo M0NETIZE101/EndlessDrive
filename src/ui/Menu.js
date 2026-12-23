@@ -1,0 +1,159 @@
+/**
+ * Menu.js — main menu + pause overlay, styled after the supplied
+ * menudesign.webp reference: a dark charcoal panel on the left with a
+ * stacked uppercase menu (magenta primary button, glyph flourishes, lime
+ * pill footer) over the live game render.
+ *
+ * Views:
+ *   main  — DRIVE (with biome picker), SETTINGS   (startup; demo drive runs
+ *           behind as the "background art")
+ *   pause — RESUME, SETTINGS                       (Esc during play)
+ *
+ * Settings (persisted to localStorage): graphics AUTO/HIGH/LOW, shadows
+ * ON/OFF, volume 0-100. Changing the biome on the main view re-locks the
+ * spawn area biome before the drive starts.
+ */
+import { CONFIG } from '../config.js';
+
+const BIOMES = [
+  { id: 'valley', label: 'PINE VALLEY' },
+  { id: 'golden', label: 'GOLDEN HILLS' },
+  { id: 'alpine', label: 'ALPINE PASS' },
+  { id: 'meadow', label: 'GREEN MEADOW' },
+  { id: 'snow',   label: '❄ WINTER ❄' },
+];
+
+const STORE_KEY = 'endless_drive_settings';
+
+export function loadSettings() {
+  try {
+    const s = JSON.parse(localStorage.getItem(STORE_KEY));
+    if (s) return {
+      graphics: ['auto', 'high', 'medium', 'low'].includes(s.graphics) ? s.graphics : 'auto',
+      shadows: s.shadows !== false,
+      volume: typeof s.volume === 'number' ? s.volume : 70,
+      biome: BIOMES.some((b) => b.id === s.biome) ? s.biome : CONFIG.snow.spawnBiome,
+    };
+  } catch (e) { /* fresh start */ }
+  return { graphics: 'auto', shadows: true, volume: 70, biome: CONFIG.snow.spawnBiome };
+}
+
+function saveSettings(s) {
+  try { localStorage.setItem(STORE_KEY, JSON.stringify(s)); } catch (e) { /* private mode */ }
+}
+
+export class Menu {
+  constructor(callbacks) {
+    this.cb = callbacks; // { onDrive(biome), onResume, onSettings(settings) }
+    this.isOpen = false;
+    this.view = 'main'; // 'main' | 'pause' | 'settings'
+    this.settings = loadSettings();
+
+    this.root = document.getElementById('menu');
+    this.titleBox = document.getElementById('menu-title');
+    this.stack = document.getElementById('menu-stack');
+    this.footer = document.getElementById('menu-footer');
+
+    // wire buttons (elements exist in index.html)
+    document.getElementById('btn-drive').addEventListener('click', () => {
+      saveSettings(this.settings);
+      this.close();
+      this.cb.onDrive(this.settings.biome);
+    });
+    document.getElementById('btn-resume').addEventListener('click', () => {
+      this.close();
+      this.cb.onResume();
+    });
+    document.getElementById('btn-settings').addEventListener('click', () => this._showSettings());
+    document.getElementById('btn-back').addEventListener('click', () => this._showMain());
+    document.getElementById('biome-btn').addEventListener('click', () => {
+      const i = BIOMES.findIndex((b) => b.id === this.settings.biome);
+      this.settings.biome = BIOMES[(i + 1) % BIOMES.length].id;
+      saveSettings(this.settings);
+      this._refreshBiome();
+      this.cb.onSettings(this.settings); // re-lock the spawn biome live (demo recolours)
+    });
+
+    // settings controls
+    document.querySelectorAll('#menu-settings .seg[data-setting="graphics"] button')
+      .forEach((b) => b.addEventListener('click', () => {
+        this.settings.graphics = b.dataset.value;
+        this._syncSettings();
+        this.cb.onSettings(this.settings);
+      }));
+    document.querySelectorAll('#menu-settings .seg[data-setting="shadows"] button')
+      .forEach((b) => b.addEventListener('click', () => {
+        this.settings.shadows = b.dataset.value === 'on';
+        this._syncSettings();
+        this.cb.onSettings(this.settings);
+      }));
+    const vol = document.getElementById('volume');
+    vol.addEventListener('input', () => {
+      this.settings.volume = Number(vol.value);
+      this._syncSettings();
+      this.cb.onSettings(this.settings);
+    });
+
+    this._refreshBiome();
+    this._syncSettings();
+
+    const seedPill = document.getElementById('seed-pill');
+    if (seedPill) seedPill.textContent = `seed ${CONFIG.seed}`;
+  }
+
+  open(view) {
+    this.view = view;
+    this.isOpen = true;
+    this.root.classList.remove('closing');
+    this.root.classList.remove('hidden');
+    this._showMain();
+  }
+
+  close() {
+    this.isOpen = false;
+    this.root.classList.add('closing');
+    setTimeout(() => {
+      if (!this.isOpen) this.root.classList.add('hidden');
+    }, 260);
+  }
+
+  _showMain() {
+    if (this._viewBeforeSettings) this.view = this._viewBeforeSettings;
+    this._viewBeforeSettings = null;
+    const pause = this.view === 'pause';
+    this.titleBox.classList.toggle('small', pause);
+    document.getElementById('btn-drive').classList.toggle('hidden', pause);
+    document.getElementById('btn-resume').classList.toggle('hidden', !pause);
+    document.getElementById('biome-row').classList.toggle('hidden', pause);
+    document.getElementById('menu-settings').classList.add('hidden');
+    this.stack.classList.remove('hidden');
+    this.footer.classList.remove('hidden');
+  }
+
+  _showSettings() {
+    if (!this._viewBeforeSettings) this._viewBeforeSettings = this.view;
+    this.view = 'settings';
+    document.getElementById('menu-settings').classList.remove('hidden');
+    this.stack.classList.add('hidden');
+    this.footer.classList.add('hidden');
+  }
+
+  _refreshBiome() {
+    const b = BIOMES.find((x) => x.id === this.settings.biome);
+    const el = document.getElementById('biome-value');
+    el.textContent = b.label;
+    el.dataset.biome = b.id;
+  }
+
+  _syncSettings() {
+    document.querySelectorAll('#menu-settings .seg').forEach((seg) => {
+      const key = seg.dataset.setting;
+      const val = key === 'graphics' ? this.settings.graphics : (this.settings.shadows ? 'on' : 'off');
+      seg.querySelectorAll('button').forEach((b) => b.classList.toggle('active', b.dataset.value === val));
+    });
+    const vol = document.getElementById('volume');
+    vol.value = this.settings.volume;
+    document.getElementById('volume-value').textContent = `${this.settings.volume}%`;
+    saveSettings(this.settings);
+  }
+}

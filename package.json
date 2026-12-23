@@ -1,0 +1,13 @@
+{
+  "name": "endless-drive",
+  "version": "1.0.0",
+  "description": "Slow Roads style infinite campervan driving game (three.js, zero build)",
+  "type": "module",
+  "scripts": {
+    "start": "npx serve . -l 8080"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "MIT"
+}

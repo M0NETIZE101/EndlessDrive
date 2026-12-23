@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <title>Endless Drive — infinite campervan road trip</title>
+  <meta name="description" content="A Slow Roads style endless driving game. Drive a campervan through an infinite procedural forest." />
+  <link rel="stylesheet" href="styles/main.css" />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🚐</text></svg>" />
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://unpkg.com/three@0.160.1/build/three.module.js",
+      "three/addons/": "https://unpkg.com/three@0.160.1/examples/jsm/"
+    }
+  }
+  </script>
+</head>
+<body>
+  <canvas id="scene"></canvas>
+
+  <div id="loader">
+    <div class="loader-card">
+      <h1>Endless&nbsp;Drive</h1>
+      <p>an infinite road through an endless forest</p>
+      <div class="bar"><div id="loader-bar"></div></div>
+      <p id="loader-status">warming up…</p>
+    </div>
+  </div>
+
+  <div id="hud" class="hidden">
+    <div id="speedo">
+      <span id="speed">0</span><span class="unit">km/h</span>
+      <div id="odometer">0.0 km driven</div>
+    </div>
+    <div id="badges">
+      <span id="autopilot-badge" class="badge hidden">AUTOPILOT</span>
+      <span id="snow-badge" class="badge snow-badge hidden">❄ WINTER</span>
+    </div>
+    <div id="help">
+      <h3>Controls</h3>
+      <div class="help-grid">
+        <span>Drive / steer</span><b>W A S D / arrows</b>
+        <span>Brake</span><b>Space</b>
+        <span>Autopilot</span><b>T</b>
+        <span>Camera</span><b>C</b>
+        <span>Reset to road</span><b>R</b>
+        <span>Menu / pause</span><b>Esc</b>
+        <span>Hide help</span><b>H</b>
+      </div>
+    </div>
+  </div>
+
+  <!-- main menu / pause overlay (design ref: menudesign.webp) -->
+  <div id="menu" class="hidden">
+    <div class="menu-panel">
+      <div id="menu-title" class="menu-title">
+        <span class="t-small">Endless</span>
+        <span class="t-big">Drive</span>
+        <span class="t-sub">❄ snow edition ❄</span>
+      </div>
+
+      <div id="menu-stack" class="menu-stack">
+        <button id="btn-drive" class="mbtn primary">
+          <span class="glyph">❅</span>Drive<span class="glyph">❅</span>
+        </button>
+        <button id="btn-resume" class="mbtn primary hidden">
+          <span class="glyph">❅</span>Resume<span class="glyph">❅</span>
+        </button>
+        <div id="biome-row" class="mbtn pick">
+          <span class="pick-label">Start biome</span>
+          <span class="pick-sep">·</span>
+          <button id="biome-btn"><span id="biome-value">WINTER WONDERLAND</span></button>
+        </div>
+        <button id="btn-settings" class="mbtn">
+          <span class="glyph">✦</span>Settings<span class="glyph">✦</span>
+        </button>
+      </div>
+
+      <div id="menu-settings" class="menu-settings hidden">
+        <div class="srow">
+          <span class="slabel">Graphics</span>
+          <div class="seg" data-setting="graphics">
+            <button data-value="auto">Auto</button>
+            <button data-value="high">High</button>
+            <button data-value="medium">Med</button>
+            <button data-value="low">Low</button>
+          </div>
+        </div>
+        <div class="srow">
+          <span class="slabel">Shadows</span>
+          <div class="seg" data-setting="shadows">
+            <button data-value="on">On</button>
+            <button data-value="off">Off</button>
+          </div>
+        </div>
+        <div class="srow">
+          <span class="slabel">Volume</span>
+          <div class="vol-wrap">
+            <input id="volume" type="range" min="0" max="100" step="1" value="70" />
+            <span id="volume-value">70%</span>
+          </div>
+        </div>
+        <button id="btn-back" class="mbtn">
+          <span class="glyph">✦</span>Back<span class="glyph">✦</span>
+        </button>
+      </div>
+
+      <div id="menu-footer" class="menu-footer">
+        <span class="pill seed" id="seed-pill">seed 42</span>
+        <span class="pill edition">❄ winter wonderland update</span>
+      </div>
+    </div>
+  </div>
+
+  <div id="touch" class="hidden">
+    <div class="touch-side left">
+      <button id="t-left" aria-label="steer left">◀</button>
+      <button id="t-right" aria-label="steer right">▶</button>
+    </div>
+    <div class="touch-side right">
+      <button id="t-brake" aria-label="brake">−</button>
+      <button id="t-gas" aria-label="accelerate">▲</button>
+    </div>
+  </div>
+
+  <script type="module" src="src/main.js"></script>
+</body>
+</html>
