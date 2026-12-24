@@ -158,6 +158,14 @@ export class Landmarks {
 
   /** Plant a continuous rail run + register it for later disposal. */
   _addRailRun(from, to, side, arc) {
+    // same start index replanted (e.g. after a chunk re-bake): drop the old
+    // ribbon first or the stale mesh leaks and doubles up
+    if (this.railRuns.has(from)) {
+      const old = this.railRuns.get(from);
+      this.world.scene?.remove(old.mesh);
+      old.mesh.geometry.dispose();
+      this.railRuns.delete(from);
+    }
     const geo = this._buildRailRun(from, to, side);
     if (!geo || !geo.getAttribute('position').count) return;
     if (!this._railMat) {
@@ -172,6 +180,25 @@ export class Landmarks {
     mesh.matrixAutoUpdate = false;
     this.world.scene?.add(mesh);
     this.railRuns.set(from, { mesh, arc });
+  }
+
+  /** Release every rail ribbon + shared material + pools (teardown/tests). */
+  dispose() {
+    for (const [, run] of this.railRuns) {
+      this.world.scene?.remove(run.mesh);
+      run.mesh.geometry.dispose();
+    }
+    this.railRuns.clear();
+    if (this._railMat) {
+      this._railMat.dispose();
+      this._railMat = null;
+    }
+    for (const p of Object.values(this.pools)) {
+      this.world.scene?.remove(p.mesh);
+      p.mesh.geometry.dispose();
+      p.mesh.material.dispose();
+    }
+    this.pools = {};
   }
 
   _boulderGeo() {

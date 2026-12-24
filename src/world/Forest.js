@@ -71,6 +71,10 @@ export class Forest {
     this._buildInstancePools();
     // re-attach: the fresh meshes don't live in the scene yet
     if (this.scene) this.attach(this.scene);
+    // pool identity changed → chunk bookkeeping is stale. Clearing makes
+    // update() re-plant every chunk in range on the next frames, so frost
+    // trees appear in already-planted chunks too (not just fresh ones).
+    this.chunks.clear();
     this.snowArchetypes = [];
     // frosted pines (right after the regular pines) + snow trees (at the end)
     for (let i = this.pines.length; i < this.pines.length + this.frostedPines.length; i++) {
@@ -214,13 +218,12 @@ export class Forest {
 
       for (const tris of buckets.values()) {
         if (tris.length < 20) continue;
-        const part = this._buildSubGeometry(geo, index, tris);
+        const part = this._buildSubGeometry(geo, index, tris, material);
         const h = part.bbox.max.y - part.bbox.min.y;
         const w = Math.max(part.bbox.max.x - part.bbox.min.x, part.bbox.max.z - part.bbox.min.z);
         // bush-shaped: low, compact, not too tiny
         if (h >= 1.1 && h <= 3.4 && w >= 0.9 && w <= 4.2 && h <= w * 1.35) {
           part.isBush = true;
-          part.material = material;
           found.push(part);
         }
       }
@@ -233,7 +236,7 @@ export class Forest {
     return chosen;
   }
 
-  _buildSubGeometry(geo, index, tris) {
+  _buildSubGeometry(geo, index, tris, material = null) {
     const src = geo.attributes;
     const remap = new Map();
     const outIndex = new Uint32Array(tris.length * 3);
@@ -270,7 +273,10 @@ export class Forest {
     const cx = (bb.min.x + bb.max.x) / 2, cz = (bb.min.z + bb.max.z) / 2;
     out.translate(-cx, -bb.min.y, -cz);
     out.computeBoundingBox();
-    return { geometry: out, material: null, bbox: out.boundingBox };
+    // keep the source mesh's material so extracted bushes render with
+    // their own GLB colours/texture (the pool falls back to a plain green
+    // only when the source had none)
+    return { geometry: out, material: material ?? geo.material ?? null, bbox: out.boundingBox };
   }
 
   // ------------------------------------------------------------ instancing

@@ -13,6 +13,53 @@ import * as THREE from 'three';
 
 const FALLBACK = new THREE.Color('#b9b9b9'); // odd/missing materials
 
+/**
+ * campervan.glb variant subtree names. NOTE: the green variant is exported
+ * as "Geen" (typo baked into the asset) — map player-facing paint names to
+ * the real GLB node names in ONE place so the player van, AI traffic and
+ * the garage all agree.
+ */
+export const VAN_VARIANTS = { blue: 'Blue', green: 'Geen', orange: 'Orange', red: 'Red' };
+
+const Q_BASE = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
+
+/**
+ * Shared campervan variant-roll fix (used by BOTH the player van's
+ * _loadModel and extractVanGeometry for AI traffic / the garage).
+ *
+ * campervan.glb bakes a shared rotX(−90°) (the FBX Z-up fix) into every
+ * variant, but some variants carry an EXTRA rotation on top of it — the
+ * green one ("Geen") is exported lying on its side. Detect any rotation
+ * beyond the shared base and undo it around the model's centre, so the
+ * pieces don't orbit. After this runs the van is upright: wheels flat,
+ * roof up, ready for the long-axis yaw + ground/centre normalisation.
+ *
+ * @param {THREE.Group} model  fresh group whose children are baked Meshes
+ * @param {THREE.Quaternion|null} bakedQuat  rotation baked into the meshes
+ */
+export function undoVanVariantRoll(model, bakedQuat) {
+  if (!bakedQuat) return;
+  // extra = baked ∘ base⁻¹ (verified empirically: this order turns the
+  // rolled green variant into clean 2.81 × 2.18 × 1.87 van proportions)
+  const qExtra = bakedQuat.clone().multiply(Q_BASE.clone().invert());
+  if (qExtra.angleTo(new THREE.Quaternion()) < 0.15) return; // nothing to fix (< ~9°)
+
+  const fix = qExtra.clone().invert();
+  const box = new THREE.Box3();
+  for (const m of model.children) {
+    m.geometry.computeBoundingBox();
+    box.union(m.geometry.boundingBox);
+  }
+  const c = box.getCenter(new THREE.Vector3());
+  const rot = new THREE.Matrix4().makeRotationFromQuaternion(fix);
+  const matrix = new THREE.Matrix4()
+    .setPosition(c)
+    .multiply(rot)
+    .multiply(new THREE.Matrix4().setPosition(c.clone().negate()));
+  for (const m of model.children) m.geometry.applyMatrix4(matrix);
+  model.updateMatrixWorld(true);
+}
+
 /** Merge parts [{geo, color}] into one vertex-coloured geometry. */
 export function mergeCarParts(parts) {
   let vertCount = 0, idxCount = 0;
@@ -133,80 +180,80 @@ export function extractCarGeometry(scene, nodeName, length) {
 }
 
 /**
- * Extract one campervan paint variant from campervan.glb as traffic.
- *
- * The asset bakes a shared rotX(−90°) (the FBX Z-up fix) into every variant,
- * but some variants carry an EXTRA rotation (the green one exports lying on
- * its side — same quirk the player van already compensates for). We detect
- * any per-mesh rotation beyond the shared base and undo it around the model
- * centre before merging.
+ * Extract one campervan paint variant from campervan.glb as traffic /
+ * garage geometry. Uses the SAME pipeline as the player van's _loadModel:
+ * bake the variant subtree into a fresh mesh group → shared
+ * undoVanVariantRoll → long-axis yaw → scale/ground/centre. Every variant
+ * (Blue, Geen, Orange, Red) therefore ends up upright, wheels flat on y=0,
+ * nose on +Z — AI vans can never spawn sideways on the road.
  *
  * @param {THREE.Group} scene  the gltf.scene
- * @param {string} paintName   variant subtree name ("Blue" | "Green" | …)
+ * @param {string} paintName   player-facing variant ("blue" | "green" | …)
  * @param {number} length      target length in metres
  * @returns {THREE.BufferGeometry|null}
  */
 export function extractVanGeometry(scene, paintName, length) {
   if (!scene) return null;
   scene.updateMatrixWorld(true);
+
+  // resolve the subtree name through the shared map (handles the "Geen" typo)
+  const nodeName = VAN_VARIANTS[paintName.toLowerCase()] || paintName;
   let root = null;
   scene.traverse((o) => {
     if (!root && o.isObject3D && o.name === 'RootNode') {
-      root = (o.children || []).find((c) => c.name && c.name.toLowerCase().startsWith(paintName.toLowerCase()));
+      root = (o.children || []).find((c) => c.name === nodeName);
     }
   });
   if (!root) {
-    console.warn(`[traffic] campervan.glb has no "${paintName}" variant — skipping`);
+    console.warn(`[van] campervan.glb has no "${nodeName}" variant — skipping`);
     return null;
   }
-  const qBase = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
-  const identity = new THREE.Quaternion();
-  const parts = [];
-  // first pass: does any mesh carry an extra roll beyond the shared base?
-  let fix = null;
+
+  // bake the variant into a fresh group (identical to Campervan._loadModel):
+  // transforms must end up IN THE VERTICES, not in object transforms
+  const model = new THREE.Group();
+  const inv = new THREE.Matrix4().copy(scene.matrixWorld).invert();
+  root.updateMatrixWorld(true);
+  let bakedQuat = null;
   root.traverse((o) => {
-    if (fix || !o.isMesh) return;
-    const q = new THREE.Quaternion();
-    const pos = new THREE.Vector3();
-    const scl = new THREE.Vector3();
-    o.matrixWorld.decompose(pos, q, scl);
-    const qExtra = q.clone().multiply(qBase.clone().invert());
-    if (qExtra.angleTo(identity) > 0.15) fix = qExtra.clone().invert();
-  });
-  const inv = new THREE.Matrix4().copy(root.matrixWorld).invert();
-  const centerFix = new THREE.Matrix4();
-  root.traverse((o) => {
-    if (!o.isMesh || !o.geometry?.attributes?.position) return;
-    const geo = o.geometry.clone();
-    geo.applyMatrix4(new THREE.Matrix4().multiplyMatrices(inv, o.matrixWorld));
-    if (fix) {
-      geo.computeBoundingBox();
-      const c = geo.boundingBox.getCenter(new THREE.Vector3());
-      centerFix.makeRotationFromQuaternion(fix)
-        .premultiply(new THREE.Matrix4().setPosition(c))
-        .multiply(new THREE.Matrix4().setPosition(c.clone().negate()));
-      geo.applyMatrix4(centerFix);
+    if (o.isMesh) {
+      const m = new THREE.Matrix4().multiplyMatrices(inv, o.matrixWorld);
+      if (!bakedQuat) {
+        bakedQuat = new THREE.Quaternion();
+        m.decompose(new THREE.Vector3(), bakedQuat, new THREE.Vector3());
+      }
+      const geo = o.geometry.clone();
+      geo.applyMatrix4(m);
+      model.add(new THREE.Mesh(geo, o.material));
     }
+  });
+  if (!model.children.length) {
+    console.warn(`[van] "${nodeName}" subtree has no meshes — skipping`);
+    return null;
+  }
+  model.updateMatrixWorld(true);
+  undoVanVariantRoll(model, bakedQuat);
+
+  // merge into one vertex-coloured geometry (same conventions as the cars)
+  const parts = [];
+  for (const mesh of model.children) {
+    const geo = mesh.geometry;
     if (!geo.attributes.normal) geo.computeVertexNormals();
-    const mat = Array.isArray(o.material) ? o.material[0] : o.material;
+    const mat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
     const color = (mat && mat.color) ? mat.color.clone() : FALLBACK.clone();
     const lum = Math.max(color.r, color.g, color.b);
     if (lum < 0.06) color.setScalar(0.13);
     parts.push({ geo, color });
-  });
-  if (!parts.length) {
-    console.warn(`[traffic] campervan "${paintName}" subtree has no meshes — skipping`);
-    return null;
   }
   const geo = mergeCarParts(parts);
 
-  // long axis on Z (the van's long axis is X after the FBX fix)
+  // long axis on Z, nose +Z (the van's long axis is X after the FBX fix)
   let size = geo.boundingBox.getSize(new THREE.Vector3());
   if (size.x > size.z) {
     geo.rotateY(Math.PI / 2);
     geo.computeBoundingBox();
   }
-  // normalise: scale to `length`, ground, centre
+  // normalise: scale to `length`, ground (bb.min.y at 0), centre
   geo.computeBoundingBox();
   size = geo.boundingBox.getSize(new THREE.Vector3());
   const longest = Math.max(size.x, size.z);
@@ -216,5 +263,10 @@ export function extractVanGeometry(scene, paintName, length) {
   const c = geo.boundingBox.getCenter(new THREE.Vector3());
   geo.translate(-c.x, -geo.boundingBox.min.y, -c.z);
   geo.computeBoundingBox();
+
+  // verify the grounding contract: lowest vertex must sit at y≈0
+  if (Math.abs(geo.boundingBox.min.y) > 0.02) {
+    console.warn(`[van] "${nodeName}" not grounded (min.y=${geo.boundingBox.min.y.toFixed(3)})`);
+  }
   return geo;
 }

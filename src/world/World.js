@@ -11,8 +11,6 @@ import { Landmarks } from './Landmarks.js';
 import { RoadsideCars } from './RoadsideCars.js';
 import { Traffic } from './Traffic.js';
 import { City } from './City.js';
-import { fbm2 } from '../utils/noise.js';
-import { smoothstep } from '../utils/math.js';
 
 export class World {
   constructor(seed, scene) {
@@ -53,25 +51,41 @@ export class World {
 
   /**
    * City biome weight at a position: 0 = normal wilderness, 1 = inside a
-   * city zone. ?city=1 forces 1 (debug: buildings + NPCs along every road).
+   * city zone. Single source of truth is Terrain.biomeAt — it owns the
+   * sparse field, the ?city=1 debug override AND the spawn-bias the menu's
+   * "Start biome → City" selection sets, so palette and prop placement can
+   * never disagree.
    */
   cityWeightAt(x, z) {
-    const C = CONFIG.city;
-    if (C.debug) return 1;
-    const f = fbm2(x * C.fieldScale, z * C.fieldScale, 2, this.seed + 777);
-    return smoothstep(C.threshold, C.threshold + 0.05, f);
+    return this.terrain.biomeAt(x, z).cityW;
   }
 
   /**
    * Lock the biome around the spawn point to the menu's choice (fades out
    * over spawnBiomeRadius). Chunks already baked near the spawn rebuild so
-   * the ground recolours with the chosen palette.
+   * the ground recolours with the chosen palette. 'city' is special: it is
+   * not in the biome ring — instead a spawn-city bias forces city weight
+   * near the spawn (fading out over CONFIG.city.spawnRadius).
    */
   setSpawnBiome(name) {
+    // only a real biome change restarts the city planting — re-applying the
+    // same choice must not wipe the already-planted streets
+    const changed = name !== this._spawnBiomeName;
+    this._spawnBiomeName = name;
+    if (name === 'city') {
+      const s = this.spawn();
+      this.spawnCityBias = { x: s.position.x, z: s.position.z };
+      this.spawnBiomeBias = undefined;
+      this.terrain.invalidateRadius(s.position.x, s.position.z, CONFIG.city.spawnRadius);
+      if (changed) this.city?.reset();
+      return;
+    }
+    this.spawnCityBias = undefined;
     if (!CONFIG.biomes.palette[name]) return;
     const s = this.spawn();
     this.spawnBiomeBias = { x: s.position.x, z: s.position.z, name };
     this.terrain.invalidateRadius(s.position.x, s.position.z, CONFIG.biomes.spawnBiomeRadius);
+    if (changed) this.city?.reset();
   }
 
   heightAt(x, z) {

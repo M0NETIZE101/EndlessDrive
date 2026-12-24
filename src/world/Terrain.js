@@ -70,6 +70,7 @@ export class Terrain {
     this.queue = [];         // pending chunk builds, nearest first
     this.chunkRoadS = new Map(); // "cx|cz" -> road arc length when built
     this._scene = null;
+    this._prewarm = true; // rush the initial fill; update() turns it off once caught up
 
     this.material = new THREE.MeshStandardMaterial({
       vertexColors: true,
@@ -142,12 +143,20 @@ export class Terrain {
     // ---- rare demo city biome ----
     // A sparse, high-threshold field (≈900 m zones, smoothstepped at 0.90)
     // surfaces city islands on a tiny fraction of the world. ?city=1
-    // forces weight 1 along the whole road for testing.
+    // forces weight 1 along the whole road for testing; the menu's
+    // "Start biome → City" selection forces it near the spawn instead
+    // (World.setSpawnBiome sets world.spawnCityBias, fading out over
+    // CONFIG.city.spawnRadius).
     const CC = CONFIG.city;
     let cityW = CC.debug ? 1 : smoothstep(
       CC.threshold, CC.threshold + 0.05,
       fbm2(x * CC.fieldScale, z * CC.fieldScale, 2, this.world.seed + 777),
     );
+    const cityBias = this.world.spawnCityBias;
+    if (cityBias) {
+      const d = Math.hypot(x - cityBias.x, z - cityBias.z);
+      cityW = Math.max(cityW, 1 - smoothstep(0, CC.spawnRadius, d));
+    }
     if (cityW > 0.001) {
       a = blendCity(a, cityW, _cityPal);
       b = _cityPal; // the city palette is uniform — both ring slots converge
@@ -368,7 +377,9 @@ export class Terrain {
         scene.add(mesh);
       }
     }
-    this._prewarm = this.queue.length > 0; // keep rushing until the world is filled
+    // only a running prewarm can switch itself off — a fresh queue later
+    // must NOT re-trigger the 64-builds/frame rush (the freeze bug)
+    if (this._prewarm) this._prewarm = this.queue.length > 0;
   }
 
   /** Block until all chunks in radius exist (used at startup). */

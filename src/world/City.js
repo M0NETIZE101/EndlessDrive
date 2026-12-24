@@ -70,28 +70,30 @@ export class City {
    * Collider_* physics nodes. Returns { geometry, material } or null.
    */
   _extractTextured(scene, nodeNames, opt = {}) {
-    let root = null;
+    const roots = [];
     scene.updateMatrixWorld(true);
     scene.traverse((o) => {
-      if (!root && o.name && nodeNames.includes(o.name)) root = o;
+      if (o.name && nodeNames.includes(o.name)) roots.push(o);
     });
-    if (!root) {
+    if (!roots.length) {
       console.warn(`[city] buildings.glb has none of: ${nodeNames.join(', ')} — skipped`);
       return null;
     }
-    const inv = new THREE.Matrix4().copy(root.matrixWorld).invert();
     const geos = [];
     let material = null;
-    root.traverse((o) => {
-      if (!o.isMesh || !o.geometry?.attributes?.position) return;
-      if (/^Collider/i.test(o.name)) return; // physics helper, not visual
-      const g = o.geometry.clone();
-      g.applyMatrix4(new THREE.Matrix4().multiplyMatrices(inv, o.matrixWorld));
-      if (!g.attributes.normal) g.computeVertexNormals();
-      if (g.attributes.uv) geos.push(g);
-      const m = Array.isArray(o.material) ? o.material[0] : o.material;
-      if (m?.map && !material) material = m;
-    });
+    for (const root of roots) {
+      const inv = new THREE.Matrix4().copy(root.matrixWorld).invert();
+      root.traverse((o) => {
+        if (!o.isMesh || !o.geometry?.attributes?.position) return;
+        if (/^Collider/i.test(o.name)) return; // physics helper, not visual
+        const g = o.geometry.clone();
+        g.applyMatrix4(new THREE.Matrix4().multiplyMatrices(inv, o.matrixWorld));
+        if (!g.attributes.normal) g.computeVertexNormals();
+        if (g.attributes.uv) geos.push(g);
+        const m = Array.isArray(o.material) ? o.material[0] : o.material;
+        if (m?.map && !material) material = m;
+      });
+    }
     if (!geos.length) {
       console.warn(`[city] "${nodeNames[0]}" has no usable textured meshes — skipped`);
       return null;
@@ -156,8 +158,8 @@ export class City {
   /**
    * Vertex-coloured prop extraction (streetlights, street strips) from the
    * traffic GLB — same conventions as carGeometry.extractCarGeometry but
-   * without vehicle-specific flips. Returns { geometry, lampOffset } where
-   * lampOffset is the bright-lens centroid (streetlights) or null.
+   * without vehicle-specific flips. Returns { geometry, lampOffsets } where
+   * lampOffsets is an array of bright-lens head centroids (streetlights) or null.
    */
   _extractProp(scene, prefix, height) {
     if (!scene) return null;
@@ -223,31 +225,58 @@ export class City {
     geo.setIndex(new THREE.BufferAttribute(idx, 1));
     geo.computeBoundingBox();
 
-    // bright-lens centroid = lamp head position (for the glow dot)
-    let lampOffset = null;
+    // bright-lens centroids = lamp head positions (for the glow dots). The
+    // lamp has TWO heads, so gather the bright vertices per side (x < 0 and
+    // x > 0) separately — a single blended centroid across both heads lands
+    // in the middle of the arm, NaN-free placement needs one dot per head.
+    // y tracks each head's LOWEST bright vertex (the lens underside), so the
+    // dot sits at the lamp head, not below it.
+    let lampOffsets = null;
     const pa = geo.attributes.position, ca = geo.attributes.color;
     const maxY = geo.boundingBox.max.y;
-    let lx = 0, lz = 0, ln = 0;
+    const acc = {
+      neg: { x: 0, y: Infinity, z: 0, n: 0 },
+      pos: { x: 0, y: Infinity, z: 0, n: 0 },
+    };
     for (let i = 0; i < ca.count; i++) {
       const lum = Math.max(ca.getX(i), ca.getY(i), ca.getZ(i));
       if (lum > 0.55 && pa.getY(i) > maxY - 0.25 * (maxY - geo.boundingBox.min.y)) {
-        lx += pa.getX(i); lz += pa.getZ(i); ln++;
+        const a = pa.getX(i) < 0 ? acc.neg : acc.pos;
+        a.x += pa.getX(i);
+        a.y = Math.min(a.y, pa.getY(i));
+        a.z += pa.getZ(i);
+        a.n++;
       }
     }
-    if (ln > 2) lampOffset = new THREE.Vector3(lx / ln, maxY - 0.15, lz / ln);
+    const heads = [acc.neg, acc.pos].filter((a) => a.n > 2)
+      .map((a) => new THREE.Vector3(a.x / a.n, a.y, a.z / a.n));
+    if (heads.length) lampOffsets = heads;
 
     // normalise height, ground, centre
     const size = geo.boundingBox.getSize(new THREE.Vector3());
     const scale = height / Math.max(size.y, 0.01);
     geo.scale(scale, scale, scale);
     geo.computeBoundingBox();
-    const bb = geo.boundingBox;
+    // clone BEFORE geo.translate: the final computeBoundingBox() below
+    // overwrites this same Box3 in place, so a live reference would lose
+    // the pre-translate values the lamp-head offsets need
+    const bb = geo.boundingBox.clone();
     geo.translate(
       -(bb.min.x + bb.max.x) / 2, -bb.min.y, -(bb.min.z + bb.max.z) / 2,
     );
     geo.computeBoundingBox();
-    if (lampOffset) lampOffset.multiply(scale);
-    return { geometry: geo, lampOffset };
+    // the glow dots must follow the geometry through the exact same
+    // normalise/centre transform — multiplyScalar for the uniform scale,
+    // then the identical translation (bb = the pre-translate box)
+    if (lampOffsets) {
+      for (const off of lampOffsets) {
+        off.multiplyScalar(scale);
+        off.x -= (bb.min.x + bb.max.x) / 2;
+        off.y -= bb.min.y;
+        off.z -= (bb.min.z + bb.max.z) / 2;
+      }
+    }
+    return { geometry: geo, lampOffsets };
   }
 
   /** Procedural low-poly pedestrian (~1.75 m), vertex-coloured. */
@@ -332,7 +361,8 @@ export class City {
     // ---- streetlights + street strips (from the traffic GLB) ----
     if (carsGltf?.scene) {
       const lightVariants = [];
-      for (const prefix of ['Cylinder', 'post']) {
+      // NOTE: only Cylinder_* — "post_*" is a mailbox, not a streetlight
+      for (const prefix of ['Cylinder']) {
         const ext = this._extractProp(carsGltf.scene, prefix, C.lightHeight);
         if (ext) lightVariants.push(ext);
       }
@@ -340,16 +370,24 @@ export class City {
         const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6, metalness: 0.3 });
         for (let i = 0; i < lightVariants.length; i++) {
           const name = `light${i}`;
-          this._makePool(name, lightVariants[i].geometry, mat, 24, true);
-          // emissive lamp-head glow dots (unlit — read as "on" at any hour)
+          const LIGHT_CAP = 24;
+          this._makePool(name, lightVariants[i].geometry, mat, LIGHT_CAP, true);
+          // emissive lamp-head glow dots (unlit — read as "on" at any hour).
+          // TWO heads per lamp → two dots per light slot: glow slots 2i/2i+1
+          // pair with light slot i, so a skipped/partial placement can never
+          // desync pairing — unused slots stay at scale 0 and render nothing
+          const GLOW_CAP = LIGHT_CAP * 2;
           const glow = new THREE.InstancedMesh(
             new THREE.SphereGeometry(0.16, 6, 5),
             new THREE.MeshBasicMaterial({ color: 0xffdf9e }),
-            24,
+            GLOW_CAP,
           );
-          glow.count = 0;
+          glow.count = GLOW_CAP;
           glow.frustumCulled = false;
-          this.glowPools.push({ mesh: glow, next: 0, cap: 24, dirty: false, paired: name, lamp: lightVariants[i].lampOffset });
+          const zeroM = new THREE.Matrix4().makeScale(0, 0, 0);
+          for (let gi = 0; gi < GLOW_CAP; gi++) glow.setMatrixAt(gi, zeroM);
+          glow.instanceMatrix.needsUpdate = true;
+          this.glowPools.push({ mesh: glow, next: 0, cap: GLOW_CAP, dirty: false, paired: name, lamps: lightVariants[i].lampOffsets });
           built++;
         }
         console.log(`[city] ${lightVariants.length} streetlight variants extracted`);
@@ -404,6 +442,34 @@ export class City {
   attach(scene) {
     for (const p of Object.values(this.pools)) scene.add(p.mesh);
     for (const g of this.glowPools) scene.add(g.mesh);
+  }
+
+  /**
+   * Wipe all plantings back to the freshly-attached state (spawn biome
+   * actually changed): replant progress, npcs, and every pool/glow slot
+   * back to hidden zero-scale so the new biome starts clean.
+   */
+  reset() {
+    this._plantedUpTo = 10;
+    this._lastBuildingS = -Infinity;
+    this._lastLightS = -Infinity;
+    this._lastNpcS = -Infinity;
+    this._lastStreetS = -Infinity;
+    this._lightSide = 1;
+    this.npcs.length = 0;
+    const z = new THREE.Matrix4().makeScale(0, 0, 0);
+    for (const p of Object.values(this.pools)) {
+      for (let i = 0; i < p.cap; i++) p.mesh.setMatrixAt(i, z);
+      p.mesh.instanceMatrix.needsUpdate = true;
+      p.next = 0;
+      p.dirty = false;
+    }
+    for (const g of this.glowPools) {
+      for (let i = 0; i < g.cap; i++) g.mesh.setMatrixAt(i, z);
+      g.mesh.instanceMatrix.needsUpdate = true;
+      g.next = 0;
+      g.dirty = false;
+    }
   }
 
   _place(name, x, y, z, yaw, s = 1, pitch = 0, roll = 0) {
@@ -505,28 +571,40 @@ export class City {
     const bx = p.x + p.dirZ * off * side;
     const bz = p.z - p.dirX * off * side;
     const y = this.world.heightAt(bx, bz);
-    if (!isFinite(y)) return;
+    if (!isFinite(y)) return; // skipped BEFORE any slot is claimed — the
+                              // glow dot and light stay slot-paired
     // arm the lamp over the road: yaw flipped toward the carriageway
     this._place(name, bx, y - 0.05, bz, yaw + (side > 0 ? 0 : Math.PI));
-    // paired glow dot at the extracted lamp-head offset
+    // paired glow dots at the extracted lamp-head offsets: light slot i owns
+    // glow slots 2i and 2i+1 (one dot per head) — pairing can't drift
     const pool = this.pools[name];
     const slot = (pool.next - 1 + pool.cap) % pool.cap;
     const glow = this.glowPools.find((g) => g.paired === name);
-    if (glow?.lamp) {
+    if (glow) {
       const sc = this._scratch;
-      // rotate the lamp offset into world space by the plant yaw
       const c = Math.cos(yaw), sn = Math.sin(yaw);
-      const lx = glow.lamp.x, lz = glow.lamp.z;
-      sc.pos.set(
-        bx + lx * c + lz * sn,
-        y - 0.05 + glow.lamp.y,
-        bz - lx * sn + lz * c,
-      );
-      sc.q.identity();
-      sc.m.compose(sc.pos, sc.q, sc.scale.set(1, 1, 1));
-      glow.mesh.setMatrixAt(slot, sc.m);
-      if (slot >= glow.mesh.count) glow.mesh.count = slot + 1;
-      glow.dirty = true;
+      const glowSlotBase = slot * 2;
+      for (let h = 0; h < 2; h++) {
+        const lamp = glow.lamps?.[h];
+        if (!lamp) {
+          // fewer heads extracted than 2: park this dot at scale 0
+          sc.m.makeScale(0, 0, 0);
+          glow.mesh.setMatrixAt(glowSlotBase + h, sc.m);
+          glow.dirty = true;
+          continue;
+        }
+        // rotate the lamp-head offset into world space by the plant yaw
+        const lx = lamp.x, lz = lamp.z;
+        sc.pos.set(
+          bx + lx * c + lz * sn,
+          y - 0.05 + lamp.y,
+          bz - lx * sn + lz * c,
+        );
+        sc.q.identity();
+        sc.m.compose(sc.pos, sc.q, sc.scale.set(1, 1, 1));
+        glow.mesh.setMatrixAt(glowSlotBase + h, sc.m);
+        glow.dirty = true;
+      }
     }
   }
 
@@ -562,7 +640,9 @@ export class City {
     const rng = makeRng((Math.floor(s) * 668265263) ^ this.world.seed);
     const side = rng() < 0.5 ? -1 : 1;
     const off = R.halfWidth + 7.5;
-    const yaw = Math.atan2(p.dirX, p.dirZ) + (rng() < 0.4 ? Math.PI / 2 : 0);
+    // the strip's LONG axis is X: add π/2 to the road heading so it runs
+    // along the road (no random rotation — crosswise strips looked wrong)
+    const yaw = Math.atan2(p.dirX, p.dirZ) + Math.PI / 2;
     const bx = p.x + p.dirZ * off * side;
     const bz = p.z - p.dirX * off * side;
     const y = this.world.heightAt(bx, bz);
@@ -627,5 +707,23 @@ export class City {
         g.dirty = false;
       }
     }
+  }
+
+  /** Release every city mesh/geometry/material (teardown/tests). */
+  dispose() {
+    for (const p of Object.values(this.pools)) {
+      p.mesh.parent?.remove(p.mesh);
+      p.mesh.geometry.dispose();
+      p.mesh.material.dispose();
+    }
+    this.pools = {};
+    for (const g of this.glowPools) {
+      g.mesh.parent?.remove(g.mesh);
+      g.mesh.geometry.dispose();
+      g.mesh.material.dispose();
+    }
+    this.glowPools = [];
+    this.npcs = [];
+    this._ok = false;
   }
 }

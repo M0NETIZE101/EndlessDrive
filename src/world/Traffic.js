@@ -48,8 +48,9 @@ export class Traffic {
   constructor(carsGltf, world, vansGltf = null) {
     this.world = world;
     this.enabled = false;     // set via setEnabled(); spawns when true
-    this.pools = [];          // [{ mesh, next, cap, dirty }]
+    this.pools = [];          // [{ mesh, next, cap, active, dirty }]
     this.vehicles = [];       // active logical vehicles
+    this.density = CONFIG.traffic.density; // 'low' | 'medium' | 'high'
     this._rng = makeRng(world.seed ^ 0x7ea41c);
     this._scratch = {
       m: new THREE.Matrix4(),
@@ -114,9 +115,11 @@ export class Traffic {
     if (!on) {
       // despawn: free every vehicle + instance
       this.vehicles.length = 0;
+      this._poolCursor = 0;
       for (const p of this.pools) {
         p.mesh.count = 0;
         p.next = 0;
+        p.active = 0;
         p.mesh.visible = false;
         p.mesh.instanceMatrix.needsUpdate = true;
       }
@@ -124,6 +127,17 @@ export class Traffic {
       for (const p of this.pools) p.mesh.visible = true;
       // update() refills the populations ahead of the player from here
     }
+  }
+
+  /** Traffic density setting (Settings → Traffic Density), applied live. */
+  setDensity(level) {
+    if (CONFIG.traffic.densityLevels[level]) this.density = level;
+  }
+
+  /** Current density multiplier for the target populations. */
+  get _densityMult() {
+    const T2 = CONFIG.traffic;
+    return T2.densityLevels[this.density ?? T2.density] ?? 1;
   }
 
   /**
@@ -145,18 +159,19 @@ export class Traffic {
   }
 
   /**
-   * Spawn a vehicle: pick a pool round-robin, an arc slot ahead of the
-   * player, a cruise speed, and a lane. Returns the vehicle or null.
+   * Spawn a vehicle: prefer a pool whose ACTIVE instance count is under
+   * cap (round-robin), else overwrite the oldest slot via _claimSlot.
+   * (`pool.next < pool.cap` was almost always true because `next` wraps
+   * modulo cap — free-slot detection must count live vehicles instead.)
    */
   _spawn(playerS, sameDir) {
     if (!this.pools.length) return null;
-    // prefer a pool with a free slot; fall back to overwriting the oldest
     let pool = null;
     for (let k = 0; k < this.pools.length; k++) {
       const cand = this.pools[(this._poolCursor ?? 0) % this.pools.length];
       this._poolCursor = ((this._poolCursor ?? 0) + 1) % this.pools.length;
-      if (cand.next < cand.cap) { pool = cand; break; }
-      pool = cand; // all full — the slot claim will evict the old owner
+      if ((cand.active ?? 0) < cand.cap) { pool = cand; break; }
+      pool = cand; // all pools full — the slot claim will evict the old owner
     }
     const v = {
       pool,
@@ -222,16 +237,25 @@ export class Traffic {
     if (!this._ok) return;
     const road = this.world.road;
 
+    // per-pool ACTIVE counts (free-slot detection in _spawn reads these;
+    // `next` wraps modulo cap so it can't answer "how full is this pool")
+    for (const p of this.pools) p.active = 0;
+    for (const v of this.vehicles) v.pool.active++;
+
     if (this.enabled) {
+      // density setting scales the target populations live (no reload)
+      const mult = this._densityMult;
+      const sameTarget = Math.round(T.sameDirCount * mult);
+      const oncTarget = Math.round(T.oncomingCount * mult);
       // maintain populations — one spawn per frame per lane so a fresh
       // toggle fills up without a hitch
       const same = this.vehicles.filter((v) => v.sameDir);
       const onc = this.vehicles.filter((v) => !v.sameDir);
-      if (same.length < T.sameDirCount) {
+      if (same.length < sameTarget) {
         const v = this._spawn(playerS, true);
         if (v) this.vehicles.push(v);
       }
-      if (onc.length < T.oncomingCount) {
+      if (onc.length < oncTarget) {
         const v = this._spawn(playerS, false);
         if (v) this.vehicles.push(v);
       }
@@ -299,5 +323,17 @@ export class Traffic {
     s.m.compose(s.pos, s.q, s.scale);
     v.pool.mesh.setMatrixAt(v.slot, s.m);
     v.pool.dirty = true;
+  }
+
+  /** Release pool meshes + geometries (teardown/tests). */
+  dispose() {
+    for (const p of this.pools) {
+      p.mesh.parent?.remove(p.mesh);
+      p.mesh.geometry.dispose();
+      p.mesh.material.dispose();
+    }
+    this.pools = [];
+    this.vehicles = [];
+    this._ok = false;
   }
 }

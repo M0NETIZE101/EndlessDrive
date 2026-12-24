@@ -387,3 +387,107 @@ html, body {
   background: rgba(184, 217, 138, 0.08);
 }
 .pill.edition { color: #c98fe8; border: 1px solid rgba(201, 143, 232, 0.5); }
+
+/* ==== radio wheel (R) — GTA-style radial station picker ==== */
+#radio {
+  position: fixed; inset: 0; z-index: 40;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  background: radial-gradient(circle at 50% 50%, rgba(10, 10, 14, 0.25) 0%, rgba(10, 10, 14, 0.72) 100%);
+  cursor: crosshair;
+}
+#radio.hidden { display: none; }
+#radio-ring {
+  position: relative;
+  width: min(64vw, 46vh, 320px);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: conic-gradient(
+    from 0deg,
+    rgba(60, 60, 70, 0.92) 0deg, rgba(60, 60, 70, 0.92) calc(360deg / var(--slices, 4) * 1 - 2deg),
+    rgba(38, 38, 46, 0.92) calc(360deg / var(--slices, 4) * 1) calc(360deg / var(--slices, 4) * 2 - 2deg),
+    rgba(60, 60, 70, 0.92) calc(360deg / var(--slices, 4) * 2) calc(360deg / var(--slices, 4) * 3 - 2deg),
+    rgba(38, 38, 46, 0.92) calc(360deg / var(--slices, 4) * 3) 360deg);
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.12), 0 18px 60px rgba(0, 0, 0, 0.6);
+}
+.radio-slice {
+  position: absolute; left: 50%; top: 50%;
+  transform-origin: 0 0;
+  background: none; border: none; color: #e8e8ee;
+  font: inherit; font-weight: 700; font-size: clamp(0.6rem, 1.9vw, 0.78rem);
+  text-transform: uppercase; letter-spacing: 0.08em;
+  pointer-events: auto; cursor: pointer; text-align: center;
+  translate: -50% -50%;
+  white-space: nowrap;
+  padding: 6px 8px;
+  border-radius: 10px;
+}
+.radio-slice em { display: block; font-size: 0.62em; opacity: 0.55; font-style: italic; }
+.radio-slice.active, .radio-slice:hover {
+  color: #ffd166;
+  background: rgba(255, 209, 102, 0.14);
+  outline: 1px solid rgba(255, 209, 102, 0.5);
+}
+#radio-label {
+  margin-top: 18px;
+  font-size: clamp(0.95rem, 3vw, 1.3rem); font-weight: 800;
+  letter-spacing: 0.2em; color: #ffd166; text-transform: uppercase;
+}
+#radio-hint { margin-top: 6px; font-size: 0.72rem; opacity: 0.6; color: #e8e8ee; }
+
+/* ==== garage (vehicle selector) ==== */
+#garage {
+  position: fixed; inset: 0; z-index: 45;
+  display: flex; align-items: center; justify-content: center;
+  background: rgba(10, 10, 14, 0.45);
+  padding: 16px;
+}
+#garage.hidden { display: none; }
+.garage-panel {
+  width: min(92vw, 460px);
+  max-height: min(86vh, 620px);
+  overflow-y: auto;
+  background: rgba(24, 24, 28, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 18px;
+  padding: clamp(16px, 4vw, 28px);
+  display: flex; flex-direction: column; gap: 12px;
+}
+.garage-panel h2 { margin: 0; font-size: 1.3rem; letter-spacing: 0.18em; color: #ffd166; }
+.garage-sub { margin: 0; font-size: 0.75rem; opacity: 0.65; }
+#garage-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.garage-card {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 4px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 12px; padding: 12px; cursor: pointer; color: #e8e8ee;
+  font: inherit; text-align: left; touch-action: manipulation;
+}
+.garage-card:hover, .garage-card.active { border-color: #c44ee0; background: rgba(196, 78, 224, 0.12); }
+.garage-card .g-name { font-weight: 800; font-size: 0.85rem; }
+.garage-card .g-kind { font-size: 0.68rem; opacity: 0.6; }
+.garage-card .g-drive { font-size: 0.7rem; color: #ffd166; margin-top: 4px; font-weight: 700; }
+.g-swatch { width: 34px; height: 18px; border-radius: 5px; border: 1px solid rgba(0,0,0,0.4); }
+.g-swatch.van-blue { background: #4a7fd6; }
+.g-swatch.van-green { background: #58b368; }
+.g-swatch.van-orange { background: #e08a3c; }
+.g-swatch.van-red { background: #d04545; }
+.g-swatch.car1 { background: #d04545; }
+.g-swatch.car2 { background: #58b368; }
+@media (max-width: 420px) {
+  #garage-grid { grid-template-columns: 1fr; }
+}
+
+/* ==== touch: quick action buttons (autopilot/camera/radio/reset/menu) ==== */
+.touch-quick {
+  position: fixed; top: 10px; right: 10px; z-index: 25;
+  display: none; flex-direction: column; gap: 8px;
+}
+#touch.touch-enabled .touch-quick { display: flex; }
+.touch-quick button {
+  width: 44px; height: 44px; border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  background: rgba(24, 24, 28, 0.55); color: #fff;
+  font-size: 1.05rem; font-weight: 800;
+  touch-action: none; user-select: none; -webkit-user-select: none;
+}
+.touch-quick button:active { background: rgba(255, 209, 102, 0.45); }

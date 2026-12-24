@@ -25,6 +25,11 @@ export const CONFIG = {
     maxSteer: 0.58,       // rad at standstill
     steerFade: 0.055,     // steering authority fades with speed
     steerRate: 5.0,       // how fast the wheel turns (1/s)
+    steerProgressive: 0.45, // steering curve: gentle near centre, full
+                          //   authority at lock — small corrections stay
+                          //   smooth (slowroads-style progressive feel)
+    steerCenter: 6.5,     // 1/s: self-centering boost when the wheel is
+                          //   released (damps the wheel back to straight)
     yawRateBoost: 1.6,    // low-speed manoeuvrability boost
     turnInSpeed: 3.0,     // crawl speed (m/s): steering authority ramps up to
                           //   it from zero — the van never spins in place
@@ -34,6 +39,8 @@ export const CONFIG = {
     grip: 9.0,            // lateral tire grip on tarmac (1/s): how fast
                           //   sideways velocity decays — corners carve
     offroadGrip: 3.2,     // lateral grip on grass (1/s): slides linger
+    offroadDrag: 1.6,     // longitudinal grass drag (m/s²) — soft recovery,
+                          //   the van never gets stuck off the tarmac
     bodyRoll: 0.018,      // visual lean per m/s² of lateral force (clamped)
     squat: 0.008,         // visual pitch under accel/brake (rad per m/s²)
     bumpOffroad: 0.05,    // chassis noise off the tarmac
@@ -141,12 +148,29 @@ export const CONFIG = {
     npcSpacing: 26,       // metres between NPC sidewalk spots
     npcCount: 24,         // instanced NPC pool cap
     streetEvery: 140,     // metres between city street-strip (plaza) slots
+    spawnRadius: 750,     // metres around the spawn a city start-biome
+                          //   selection forces city weight (fades out)
   },
 
-  // ---- christmas music (snow biome) ----
+  // ---- audio ----
+  // Radio stations for the GTA-style radio wheel (R). christmas.mp3 is the
+  // ONLY auto-loadable track; the biome NO LONGER auto-plays it — Winter FM
+  // plays strictly when selected on the wheel. Slots without a src are
+  // clearly-labelled placeholders ready to swap for real audio files.
+  radio: {
+    stations: [
+      { id: 'off',      label: 'RADIO OFF' },
+      { id: 'winterfm', label: 'WINTER FM', src: 'assets/audio/christmas.mp3' },
+      { id: 'lofi',     label: 'LO-FI DRIVE', src: null },  // placeholder
+      { id: 'ambient',  label: 'ROAD AMBIENCE', src: null }, // placeholder
+    ],
+    fadeTime: 1.2,        // station fade time constant (s)
+    maxGain: 0.85,        // multiplier applied on top of the volume setting
+    slowMo: 0.45,         // game time scale while the wheel is open (0..1)
+  },
+  // Legacy (snow-biome auto music is retired — Winter FM replaced it).
   music: {
     src: 'assets/audio/christmas.mp3',
-    enterWeight: 0.45,    // biome snow-weight at which the music fades in
     fadeTime: 1.6,        // gain time constant (s) — enter/exit crossfade
     maxGain: 0.85,        // multiplier applied on top of the volume setting
   },
@@ -211,10 +235,15 @@ export const CONFIG = {
   traffic: {
     length: 4.4,          // normalised car length (m) — matches roadside cars
     vanLength: 4.7,       // traffic campervans match the player van scale
-    vanVariants: ['Blue', 'Orange'], // paint variants used as traffic vans
+    vanVariants: ['blue', 'green', 'orange'], // paint variants used as traffic
+                          //   vans (green exercises the rolled-variant fix)
     capPerVariant: 6,     // instances per colour pool (4 pools now)
     sameDirCount: 4,      // cruising vehicles kept ahead in the player's lane
     oncomingCount: 4,     // oncoming vehicles kept ahead in the other lane
+    // Traffic density setting (Settings → Traffic Density): scales the
+    // target counts + spawn spacing live, no reload needed.
+    density: 'medium',    // 'low' | 'medium' | 'high'
+    densityLevels: { low: 0.5, medium: 1, high: 1.75 },
     speedMin: 12,         // cruise speed range (m/s)
     speedMax: 18,
     spawnAheadMin: 170,   // spawn window ahead of the player (m of road arc)
@@ -236,6 +265,19 @@ export const CONFIG = {
     speedFov: 9,          // extra FOV degrees at top speed
     velSwing: 3.0,        // chase camera swings toward the travel direction
                           //   (m per rad of body/velocity slip angle)
+    // GTA-style orbit look (C cycles chase → orbit → hood; the mouse also
+    // drops you into orbit while pointer-locked or dragging)
+    orbitDist: 9.0,       // orbit radius (m) — wheel/pinch zooms this
+    orbitDistMin: 4.5,
+    orbitDistMax: 18,
+    orbitZoomStep: 0.9,   // metres of radius per wheel notch
+    orbitPitchMin: -0.45, // rad — lowest camera pitch (near ground level)
+    orbitPitchMax: 1.15,  // rad — top-down-ish limit
+    orbitSens: 0.0028,    // rad per px of mouse travel
+    orbitIdle: 2.5,       // s of no mouse input before yaw re-centers behind
+                          //   the vehicle while driving
+    orbitRecenter: 2.2,   // 1/s: idle re-center damp (yaw/pitch)
+    orbitLag: 10,         // orbit position smoothing (1/s)
   },
 
   // ---- look & feel ----

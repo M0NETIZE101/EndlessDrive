@@ -13,6 +13,7 @@
 import * as THREE from 'three';
 import { CONFIG } from '../config.js';
 import { clamp, damp, angleDelta } from '../utils/math.js';
+import { undoVanVariantRoll, VAN_VARIANTS, extractCarGeometry } from '../world/carGeometry.js';
 
 const V = CONFIG.van;
 const MODEL_BASE_YAW = Math.PI / 2; // asset's long axis is X, nose ends up on +Z
@@ -58,46 +59,30 @@ export class Campervan {
   /**
    * campervan.glb bakes a shared rotX(−90°) (the FBX Z-up fix) into every
    * variant, but some variants carry an EXTRA rotation on top of it — the
-   * green one is exported lying on its side. Detect any rotation beyond
-   * the shared base and undo it (around the model's centre, so the pieces
-   * don't orbit).
+   * green one is exported lying on its side. The detection + fix lives in
+   * carGeometry.undoVanVariantRoll so the player van, AI traffic and the
+   * garage all share ONE implementation.
    */
-  _undoVariantRoll(model, bakedQuat) {
-    if (!bakedQuat) return;
-    const qBase = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
-    // extra = baked ∘ base⁻¹ (verified empirically: this order turns the
-    // rolled green variant into clean 2.81 × 2.18 × 1.87 van proportions)
-    const qExtra = bakedQuat.clone().multiply(qBase.clone().invert());
-    const identity = new THREE.Quaternion();
-    if (qExtra.angleTo(identity) < 0.15) return; // nothing to fix (< ~9°)
-
-    const fix = qExtra.clone().invert();
-    const box = new THREE.Box3();
-    for (const m of model.children) {
-      m.geometry.computeBoundingBox();
-      box.union(m.geometry.boundingBox);
-    }
-    const c = box.getCenter(new THREE.Vector3());
-    const rot = new THREE.Matrix4().makeRotationFromQuaternion(fix);
-    const matrix = new THREE.Matrix4()
-      .setPosition(c)
-      .multiply(rot)
-      .multiply(new THREE.Matrix4().setPosition(c.clone().negate()));
-    for (const m of model.children) m.geometry.applyMatrix4(matrix);
-    model.updateMatrixWorld(true);
-  }
-
   _loadModel(gltf, paintName) {
+    // garage swaps must not stack two bodies: drop the previous shell first
+    if (this.model) {
+      this.chassis.remove(this.model);
+      this.model.traverse((o) => {
+        if (o.isMesh) o.geometry.dispose();
+      });
+    }
     const scene = gltf.scene;
     scene.updateMatrixWorld(true);
 
     // The model tree is: Sketchfab_model → fbx → RootNode → {Blue, Geen, Orange, Red}
+    // (node names resolve through the shared VAN_VARIANTS map — the green
+    // variant is exported as "Geen", a typo baked into the asset)
     let rootNode = null;
     scene.traverse((o) => {
       if (!rootNode && o.name === 'RootNode') rootNode = o;
     });
     const variants = rootNode ? rootNode.children.filter((c) => c.children.length) : [scene];
-    const wanted = { blue: 'Blue', green: 'Geen', orange: 'Orange', red: 'Red' }[paintName] || 'Blue';
+    const wanted = VAN_VARIANTS[paintName?.toLowerCase()] || VAN_VARIANTS.blue;
     let pick = variants.find((v) => v.name === wanted) || variants[0];
 
     // bake the picked variant into a fresh group. NOTE: the four variants
@@ -124,7 +109,7 @@ export class Campervan {
       }
     });
     model.updateMatrixWorld(true);
-    this._undoVariantRoll(model, bakedQuat);
+    undoVanVariantRoll(model, bakedQuat);
 
     // --- normalise: scale to target length, ground it, centre it ---
     // NOTE: rotate BEFORE measuring — the centre compensation must be in
@@ -147,6 +132,48 @@ export class Campervan {
 
     this.chassis.add(model);
     this.model = model;
+  }
+
+  /**
+   * Garage support: swap the vehicle model cleanly. `id` is either a van
+   * paint ('blue'|'green'|'orange'|'red') or a traffic car ('car1'|'car2').
+   * The old model group is removed and disposed, the new one is baked
+   * through the same pipeline (roll fix → yaw → scale/ground/centre) and
+   * grounded with wheel clearance at the current position. Motion state is
+   * untouched — only the visual shell changes.
+   */
+  setVehicle(id, assets) {
+    const paint = ['blue', 'green', 'orange', 'red'].includes(id) ? id : null;
+    if (paint) {
+      this._loadModel(assets.vanGltf, paint);
+    } else if (id === 'car1' || id === 'car2') {
+      this._loadCarModel(assets.carsGltf, id);
+    } else {
+      return false;
+    }
+    this._applyTransform();
+    return true;
+  }
+
+  /** Cartoon-car body for the garage (Car1/Car2 via the shared extractor). */
+  _loadCarModel(carsGltf, id) {
+    if (this.model) {
+      this.chassis.remove(this.model);
+      this.model.traverse((o) => {
+        if (o.isMesh) o.geometry.dispose();
+      });
+    }
+    const geo = extractCarGeometry(carsGltf.scene, id === 'car1' ? 'Car1' : 'Car2', CONFIG.traffic.length);
+    if (!geo) return false;
+    const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 }));
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    const model = new THREE.Group();
+    model.add(mesh);
+    this.modelYaw = 0;
+    this.model = model;
+    this.chassis.add(model);
+    return true;
   }
 
   place(spawn) {
@@ -182,6 +209,15 @@ export class Campervan {
     this._steerInput = 0;
   }
 
+  /**
+   * Forgiving autopilot takeover (T): start from a clean PD slate — no
+   * stale error derivative from manual driving, no brake jolt on engage.
+   */
+  engageAutopilot() {
+    this._apErrRate = 0;
+    this._apLastErr = 0;
+  }
+
   /** Unit forward vector — a reused scratch instance (don't store it). */
   get forward() {
     return this._fwd.set(Math.sin(this.heading), 0, Math.cos(this.heading));
@@ -204,13 +240,19 @@ export class Campervan {
     let throttle = input.throttle;
     let brake = input.brake;
     if (autopilot && Math.abs(input.steer) < 0.1 && !brake) {
-      ({ steerCmd, throttle, brake } = this._autopilotInputs());
+      ({ steerCmd, throttle, brake } = this._autopilotInputs(dt));
       // NOTE: invertSteer deliberately does NOT apply here — the autopilot
       // computes its command from world-space heading error, so flipping
       // it would steer AWAY from the lane (the double-inversion trap)
     } else {
-      // inverted steering (settings): flip the driver's polarity ONCE here
-      if (this.invertSteer) steerCmd = -steerCmd;
+      // steering polarity: the raw input is mirrored, so negate it for the
+      // default (non-inverted) scheme; invertSteer keeps the raw polarity
+      if (!this.invertSteer) steerCmd = -steerCmd;
+      // PROGRESSIVE manual steering curve (gentle near centre, full at
+      // lock) — small corrections stay relaxed, slowroads feel. Deliberately
+      // NOT applied to the autopilot's world-space command (it would dilute
+      // the AP's tuned gain).
+      steerCmd = steerCmd * (V.steerProgressive + (1 - V.steerProgressive) * Math.abs(steerCmd));
     }
     // smooth the driver's steering command itself so keyboard/touch taps
     // never jerk the wheel
@@ -228,7 +270,11 @@ export class Campervan {
     // speed-coupled front-axle turn-in delay: at speed the front tires need
     // to load up before the van commits, so wheel response deliberately lags
     const turnInLag = 1 / (1 + Math.abs(this.speed) * V.turnInLag * 0.015);
-    this.wheelAngle = damp(this.wheelAngle, targetWheel, V.steerRate * turnInLag, dt);
+    // released wheel self-centers faster than it turns in (no endless
+    // wandering after a swerve)
+    const centering = Math.abs(steerCmd) < 0.05 && Math.abs(targetWheel) < 0.02;
+    const wheelRate = (centering ? V.steerRate + V.steerCenter : V.steerRate) * turnInLag;
+    this.wheelAngle = damp(this.wheelAngle, targetWheel, wheelRate, dt);
 
     // turn-in scaling: authority ramps from zero below V.turnInSpeed so
     // the van never pirouettes at a standstill. Note the bicycle term's
@@ -273,7 +319,9 @@ export class Campervan {
     }
     if (throttle === 0 && brake === 0) dv -= Math.sign(fwdSpeed) * 1.2; // engine braking
     dv -= V.drag * fwdSpeed + V.dragQuadratic * fwdSpeed * Math.abs(fwdSpeed);
-    if (!this.onRoad) dv -= Math.sign(fwdSpeed) * 2.6; // grass drag
+    // soft off-road recovery: gradual grass drag (never a wall that strands
+    // you) — the van always keeps crawling toward the tarmac
+    if (!this.onRoad) dv -= Math.sign(fwdSpeed) * V.offroadDrag;
     const accel = dv; // m/s², pre-integration — drives the squat
     fwdSpeed = clamp(fwdSpeed + accel * dt, -V.reverseSpeed, maxSpeed);
 
@@ -369,7 +417,7 @@ export class Campervan {
    * from the centreline, so re-centering aims ahead instead of hooking.
    * ?debug=ap logs + visualises target vs error (off by default).
    */
-  _autopilotInputs() {
+  _autopilotInputs(dt = 1 / 60) {
     const A = CONFIG.autopilot;
     const road = this.world.road;
     const idx = clamp(this.roadIndex ?? 8, 0, road.points.length - 2);
@@ -424,11 +472,12 @@ export class Campervan {
     // P on the error, D decoupled into two terms: yaw-rate damping (the
     // nose is already swinging toward the target) and a LOW-PASSED error
     // derivative (the error itself is closing) — the raw derivative picks
-    // up per-substep noise; the smoothed one damps the weave, not the turn
-    const dtRef = 1 / 60;
-    const rawRate = (err - this._apLastErr) / dtRef;
+    // up per-substep noise; the smoothed one damps the weave, not the turn.
+    // Uses the REAL sub-step dt (not a hardcoded 1/60) so the derivative
+    // term never spikes on low-FPS frames.
+    const rawRate = (err - this._apLastErr) / dt;
     this._apLastErr = err;
-    this._apErrRate = damp(this._apErrRate, rawRate, 8, dtRef);
+    this._apErrRate = damp(this._apErrRate, rawRate, 8, dt);
     const steerCmd = clamp(
       err * A.steerGain - this.angVel * A.steerDamp - this._apErrRate * A.steerErrDamp,
       -1, 1,

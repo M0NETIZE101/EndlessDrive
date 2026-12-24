@@ -43,11 +43,31 @@
         <span>Drive / steer</span><b>W A S D / arrows</b>
         <span>Brake</span><b>Space</b>
         <span>Autopilot</span><b>T</b>
+        <span>Look around</span><b>Mouse / drag</b>
+        <span>Zoom</span><b>Wheel / pinch</b>
         <span>Camera</span><b>C</b>
-        <span>Reset to road</span><b>R</b>
+        <span>Radio wheel</span><b>R</b>
+        <span>Reset to road</span><b>Shift+R / Backspace</b>
         <span>Menu / pause</span><b>Esc</b>
         <span>Hide help</span><b>H</b>
       </div>
+    </div>
+  </div>
+
+  <!-- GTA-style radio wheel (R) -->
+  <div id="radio" class="hidden">
+    <div id="radio-ring"></div>
+    <div id="radio-label">RADIO OFF</div>
+    <div id="radio-hint">click a slice · arrows + Enter · release R</div>
+  </div>
+
+  <!-- garage: vehicle selector -->
+  <div id="garage" class="hidden">
+    <div class="garage-panel">
+      <h2>⚙ GARAGE</h2>
+      <p class="garage-sub">hover a card to preview it live · click to drive it</p>
+      <div id="garage-grid"></div>
+      <button id="garage-close" class="mbtn"><span class="glyph">✦</span>Back<span class="glyph">✦</span></button>
     </div>
   </div>
 
@@ -75,6 +95,9 @@
         <button id="btn-settings" class="mbtn">
           <span class="glyph">✦</span>Settings<span class="glyph">✦</span>
         </button>
+        <button id="btn-garage" class="mbtn">
+          <span class="glyph">⚙</span>Garage<span class="glyph">⚙</span>
+        </button>
       </div>
 
       <div id="menu-settings" class="menu-settings hidden">
@@ -99,6 +122,14 @@
           <div class="seg" data-setting="traffic">
             <button data-value="on">On</button>
             <button data-value="off">Off</button>
+          </div>
+        </div>
+        <div class="srow">
+          <span class="slabel">Density</span>
+          <div class="seg" data-setting="density">
+            <button data-value="low">Low</button>
+            <button data-value="medium">Med</button>
+            <button data-value="high">High</button>
           </div>
         </div>
         <div class="srow">
@@ -135,6 +166,13 @@
     <div class="touch-side right">
       <button id="t-brake" aria-label="brake">−</button>
       <button id="t-gas" aria-label="accelerate">▲</button>
+    </div>
+    <div class="touch-quick">
+      <button id="t-ap" aria-label="autopilot">T</button>
+      <button id="t-cam" aria-label="camera">C</button>
+      <button id="t-radio" aria-label="radio">♪</button>
+      <button id="t-reset" aria-label="reset to road">⟲</button>
+      <button id="t-menu" aria-label="menu">≡</button>
     </div>
   </div>
 

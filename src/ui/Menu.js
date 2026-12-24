@@ -24,7 +24,10 @@ const BIOMES = [
   { id: 'alpine', label: 'ALPINE PASS' },
   { id: 'meadow', label: 'GREEN MEADOW' },
   { id: 'snow',   label: '❄ WINTER ❄' },
+  { id: 'city',   label: '🏙 CITY (DEMO)' }, // rare biome — forced at spawn
 ];
+
+const VEHICLE_IDS = ['blue', 'green', 'orange', 'red', 'car1', 'car2'];
 
 const STORE_KEY = 'endless_drive_settings';
 
@@ -38,11 +41,15 @@ export function loadSettings() {
       invertSteer: s.invertSteer === true, // default OFF
       volume: typeof s.volume === 'number' ? s.volume : 70,
       biome: BIOMES.some((b) => b.id === s.biome) ? s.biome : CONFIG.snow.spawnBiome,
+      vehicle: VEHICLE_IDS.includes(s.vehicle) ? s.vehicle : 'blue',
+      density: ['low', 'medium', 'high'].includes(s.density) ? s.density : 'medium',
+      radioStation: typeof s.radioStation === 'string' ? s.radioStation : 'off',
     };
   } catch (e) { /* fresh start */ }
   return {
     graphics: 'auto', shadows: true, traffic: true, invertSteer: false,
-    volume: 70, biome: CONFIG.snow.spawnBiome,
+    volume: 70, biome: CONFIG.snow.spawnBiome, vehicle: 'blue',
+    density: 'medium', radioStation: 'off',
   };
 }
 
@@ -74,6 +81,10 @@ export class Menu {
     });
     document.getElementById('btn-settings').addEventListener('click', () => this._showSettings());
     document.getElementById('btn-back').addEventListener('click', () => this._showMain());
+    document.getElementById('btn-garage').addEventListener('click', () => {
+      saveSettings(this.settings);
+      this.cb.onOpenGarage?.();
+    });
     document.getElementById('biome-btn').addEventListener('click', () => {
       const i = BIOMES.findIndex((b) => b.id === this.settings.biome);
       this.settings.biome = BIOMES[(i + 1) % BIOMES.length].id;
@@ -94,6 +105,7 @@ export class Menu {
     bindSeg('shadows', (v) => { this.settings.shadows = v === 'on'; });
     bindSeg('traffic', (v) => { this.settings.traffic = v === 'on'; });
     bindSeg('invert', (v) => { this.settings.invertSteer = v === 'on'; });
+    bindSeg('density', (v) => { this.settings.density = v; });
     const vol = document.getElementById('volume');
     // volume: apply live on every tick, but persist only on release/blur
     // (a drag fires dozens of input events — no localStorage spam)
@@ -150,6 +162,18 @@ export class Menu {
     this.footer.classList.add('hidden');
   }
 
+  /** Garage selection — persist the vehicle. */
+  setVehicle(id) {
+    this.settings.vehicle = id;
+    saveSettings(this.settings);
+  }
+
+  /** Radio wheel selection — persist the tuned station. */
+  setRadioStation(id) {
+    this.settings.radioStation = id;
+    saveSettings(this.settings);
+  }
+
   _refreshBiome() {
     const b = BIOMES.find((x) => x.id === this.settings.biome);
     const el = document.getElementById('biome-value');
@@ -167,6 +191,7 @@ export class Menu {
         shadows: this.settings.shadows ? 'on' : 'off',
         traffic: this.settings.traffic ? 'on' : 'off',
         invert: this.settings.invertSteer ? 'on' : 'off',
+        density: this.settings.density,
       }[key];
       if (val === undefined) return;
       seg.querySelectorAll('button').forEach((b) => b.classList.toggle('active', b.dataset.value === val));

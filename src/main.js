@@ -2,9 +2,12 @@
  * main.js — Endless Drive entry point.
  *
  * Boots the engine, loads the GLB assets, builds the procedural world
- * and runs the game loop. The main menu (styled after menudesign.webp)
- * overlays the live world — a demo autopilot drive plays behind it as
- * the "background art". URL params: ?seed=<n> &paint=<blue|green|orange|red>
+ * and runs the game loop. The main menu overlays the live world — a demo
+ * autopilot drive plays behind it as the "background art".
+ *
+ * Overlays: Esc menu/pause, R radio wheel (slow-mo, no pause), Garage
+ * from the menu (live vehicle preview via the orbit camera).
+ * URL params: ?seed=<n> &paint=<blue|green|orange|red> &city=1 (debug)
  */
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -18,6 +21,8 @@ import { Campervan } from './vehicle/Campervan.js';
 import { CameraRig } from './vehicle/CameraRig.js';
 import { HUD } from './ui/HUD.js';
 import { Menu } from './ui/Menu.js';
+import { RadioWheel } from './ui/RadioWheel.js';
+import { Garage } from './ui/Garage.js';
 
 const engine = new Engine();
 const hud = new HUD();
@@ -53,6 +58,9 @@ if (buildingsGltf) world.attachCity(buildingsGltf, carsGltf);
 
 hud.setLoadProgress(0.75, 'laying the road…');
 
+// garage assets for live vehicle swaps (van paints + cartoon cars)
+const garageAssets = { vanGltf, carsGltf };
+
 const van = new Campervan(vanGltf, world, CONFIG.paint);
 engine.scene.add(van.group);
 
@@ -69,6 +77,16 @@ let autopilot = false;
 let paused = false;
 const fpsAcc = { frames: 0, t: 0, done: false };
 
+// overlay state — any open overlay mutes mouse-look + releases pointer lock
+const uiState = { garage: false, radio: false };
+function uiOpen() {
+  return menu.isOpen || uiState.garage || uiState.radio;
+}
+function syncUiFlags() {
+  input.uiOpen = uiOpen();
+  if (uiOpen()) input.releasePointer();
+}
+
 function applySettings(s) {
   if (s.graphics !== 'auto') {
     // AUTO keeps the last resolved choice; explicit levels re-apply now
@@ -79,6 +97,8 @@ function applySettings(s) {
   music.setVolume(s.volume / 100);
   // traffic toggle — despawns/respawns cleanly (pools stay allocated)
   world.traffic?.setEnabled(!!s.traffic);
+  // traffic density — scales the target populations live (no reload)
+  world.traffic?.setDensity(s.density);
   // inverted steering — flips manual polarity once, inside the van
   van.invertSteer = !!s.invertSteer;
 }
@@ -86,10 +106,15 @@ function applySettings(s) {
 const menu = new Menu({
   onDrive(biome) {
     world.setSpawnBiome(biome); // re-lock the spawn area biome (recolors chunks)
-    // the demo drove away from the spawn — reset to the start line
+    // the demo drove away from the spawn — reset to the start line in the
+    // selected vehicle (garage choice, rebuilt cleanly + grounded)
+    van.setVehicle(menu.settings.vehicle, garageAssets);
     van.place(world.spawn());
     van.resetToRoad();
     music.start(); // user gesture — unlock audio
+    // restore the persisted station (OFF by default — christmas audio
+    // plays ONLY when Winter FM is selected on the radio wheel)
+    music.setStation(menu.settings.radioStation);
     mode = 'play';
     autopilot = false;
     fpsAcc.done = false; // fresh fps sample for AUTO quality
@@ -99,37 +124,106 @@ const menu = new Menu({
     mode = 'play';
   },
   onSettings(s) {
-    if (s.graphics === 'auto' && !fpsAcc.done) { /* wait for the sample */ }
     applySettings(s);
     if (mode === 'menu' && s.biome !== undefined) {
       // live demo recolours the spawn area with the picked biome
       world.setSpawnBiome(s.biome);
     }
   },
+  onOpenGarage() {
+    menu.close();
+    garage.open(menu.settings.vehicle);
+    // live preview: orbit camera around the van (seeded behind the vehicle)
+    cameraRig.mode = 1;
+    cameraRig._seedOrbit();
+    cameraRig._first = true;
+  },
+});
+
+// ---- radio wheel (R) ----
+const radio = new RadioWheel({
+  onSelect(stationId) {
+    music.setStation(stationId); // christmas audio ONLY via this path
+    menu.setRadioStation(stationId);
+  },
+  onOpenChange(open) {
+    uiState.radio = open;
+    syncUiFlags();
+  },
+});
+
+// ---- garage (vehicle selector) ----
+const garage = new Garage({
+  onPreview(id) {
+    van.setVehicle(id, garageAssets); // live turntable preview
+  },
+  onSelect(id) {
+    menu.setVehicle(id);
+    van.setVehicle(id, garageAssets);
+  },
+  onOpenChange(open) {
+    uiState.garage = open;
+    // closing the Garage must always land back on a menu, never nowhere
+    if (!open) menu.open(mode === 'pause' ? 'pause' : 'main');
+    syncUiFlags(); // after menu.open so the flags see the reopened menu
+  },
 });
 
 // startup settings (also applied via onSettings by the menu constructor)
 applySettings(menu.settings);
 world.setSpawnBiome(menu.settings.biome);
+van.setVehicle(menu.settings.vehicle, garageAssets);
 
 // pre-build the initial chunks before the first frame shows
-world.update(van.position, van.roadIndex ?? 8);
+world.update(van.position, van.roadIndex ?? 8, 1 / 60);
 hud.setLoadProgress(1, 'starting engine…');
 hud.start();
 menu.open('main');
 
 document.addEventListener('visibilitychange', () => { paused = document.hidden; });
 
+// ---- touch quick buttons (same actions as their keyboard shortcuts) ----
+const bindQuick = (id, fn) => {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.addEventListener('click', (e) => { e.preventDefault(); fn(); });
+};
+bindQuick('t-ap', () => { autopilot = !autopilot; if (autopilot) van.engageAutopilot(); });
+bindQuick('t-cam', () => cameraRig.toggle());
+bindQuick('t-radio', () => { if (mode === 'play') (radio.isOpen ? radio.confirm() : radio.open()); });
+bindQuick('t-reset', () => van.resetToRoad());
+bindQuick('t-menu', () => {
+  if (uiState.radio) { radio.close(false); return; }
+  if (mode === 'play') { mode = 'pause'; menu.open('pause'); }
+  else if (mode === 'pause') { menu.close(); mode = 'play'; }
+});
+
 addEventListener('keydown', (e) => {
   if (e.code === 'Escape') {
-    if (mode === 'play') { mode = 'pause'; menu.open('pause'); }
-    else if (mode === 'pause') { menu.close(); mode = 'play'; }
+    if (uiState.radio) { radio.close(false); return; }
+    if (uiState.garage) { garage.close(); return; }
+    if (mode === 'play') { mode = 'pause'; menu.open('pause'); syncUiFlags(); }
+    else if (mode === 'pause') { menu.close(); mode = 'play'; syncUiFlags(); }
+    return;
   }
   if (mode !== 'play') return;
-  if (e.code === 'KeyT') autopilot = !autopilot;
+  // R opens the radio wheel (plain R); Shift+R / Backspace reset to road
+  if (e.code === 'KeyR' && !e.shiftKey && !e.repeat && !radio.isOpen) {
+    radio.open();
+    return;
+  }
+  if ((e.code === 'KeyR' && e.shiftKey) || e.code === 'Backspace') {
+    e.preventDefault();
+    van.resetToRoad();
+    return;
+  }
+  if (e.code === 'KeyT') { autopilot = !autopilot; if (autopilot) van.engageAutopilot(); }
   if (e.code === 'KeyC') cameraRig.toggle();
-  if (e.code === 'KeyR') van.resetToRoad();
   if (e.code === 'KeyH') hud.toggleHelp();
+});
+// releasing R confirms the wheel selection (GTA-style)
+addEventListener('keyup', (e) => {
+  if (e.code === 'KeyR' && radio.isOpen) radio.confirm();
 });
 
 // ---- main loop ----
@@ -142,19 +236,24 @@ const atmoTarget = {
   fogFar: 0,
 };
 const demoInput = { steer: 0, throttle: 0, brake: 0, pressed: () => false };
+// inputs while the radio wheel is up: coast straight (no look, no steer)
+const radioInput = { steer: 0, throttle: 0.2, brake: 0, pressed: () => false };
 
 engine.start((dt) => {
   if (paused || window.__DEBUG_PAUSE__) return;
 
+  // radio open = gentle slow-mo (drive continues, no pause), look muted
+  const simDt = radio.isOpen ? dt * CONFIG.radio.slowMo : dt;
+
   if (mode === 'menu') {
     // demo drive behind the menu = the menu's "background art"
-    van.update(dt, demoInput, true);
+    van.update(simDt, demoInput, true);
   } else if (mode === 'play') {
-    van.update(dt, input, autopilot);
+    van.update(simDt, radio.isOpen ? radioInput : input, autopilot);
   } // 'pause': frozen, world + render still run
 
-  world.update(van.position, van.roadIndex ?? 8, dt);
-  cameraRig.update(dt, van);
+  world.update(van.position, van.roadIndex ?? 8, simDt);
+  cameraRig.update(dt, van, mode === 'play' ? input : null, uiOpen());
   engine.followFocus(van.position);
   hud.update(van, autopilot || mode === 'menu');
 
@@ -165,13 +264,12 @@ engine.start((dt) => {
   atmoTarget.horizon.copy(bio.a.horizon).lerp(bio.b.horizon, bio.t);
   atmoTarget.fogNear = bio.a.fogNear + (bio.b.fogNear - bio.a.fogNear) * bio.t;
   atmoTarget.fogFar = bio.a.fogFar + (bio.b.fogFar - bio.a.fogFar) * bio.t;
-  engine.updateAtmosphere(atmoTarget, dt);
+  engine.updateAtmosphere(atmoTarget, simDt);
 
-  // snow biome ambience: flakes + christmas music follow the snow weight.
-  // L9: music only while actually playing — the menu demo drive stays
-  // silent, and pause keeps fading whatever was on out.
-  snowfall.update(dt, van.position, bio.snowW);
-  music.update(bio.snowW, mode === 'play');
+  // snowfall still follows the biome — but NO auto music: the christmas
+  // track plays strictly when Winter FM is tuned on the radio wheel
+  snowfall.update(simDt, van.position, bio.snowW);
+  music.update(dt, mode === 'play' && !paused);
   hud.setSnow(bio.snowW);
 
   // AUTO graphics: resolve once from ~3 s of measured fps
@@ -187,4 +285,8 @@ engine.start((dt) => {
 });
 
 // dev/debug hook (used by tests, harmless in production)
-window.__game = { van, world, engine, cameraRig, menu, music, snowfall, autopilot: () => autopilot, mode: () => mode };
+window.__game = {
+  van, world, engine, cameraRig, menu, music, snowfall, radio, garage,
+  garageAssets,
+  autopilot: () => autopilot, mode: () => mode, uiOpen,
+};

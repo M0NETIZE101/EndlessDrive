@@ -204,9 +204,15 @@ export class Road {
     while (this.s < need) this._grow();
   }
 
-  /** Arc length at a point index. */
+  /**
+   * Arc length at a point index. ALIGNED with nearest()/segment building
+   * (which use i * step): sAt(i) == i * step, so sAt(playerIndex) matches
+   * nearest().indexF units — fixes the 1-step (4 m) off-by-one where
+   * traffic/city arc coordinates sat one centreline sample ahead of the
+   * road-segment coordinates.
+   */
   sAt(i) {
-    return (i + 1) * R.step;
+    return i * R.step;
   }
 
   // ------------------------------------------------------------ queries
@@ -262,9 +268,10 @@ export class Road {
    * — used for continuous tracking when the road passes near itself.
    */
   nearestAlong(fromIndex, x, z) {
-    const window = 140;
-    const lo = Math.max(0, fromIndex - window);
-    const hi = Math.min(this.points.length - 1, fromIndex + window);
+    // (named `span` — `window` shadowed the global in module scope)
+    const span = 140;
+    const lo = Math.max(0, fromIndex - span);
+    const hi = Math.min(this.points.length - 1, fromIndex + span);
     let best = -1, bestD2 = Infinity;
     for (let i = lo; i <= hi; i++) {
       const p = this.points[i];
@@ -325,7 +332,9 @@ export class Road {
   _buildSegment(idx) {
     const from = idx * R.segPoints;
     const to = Math.min(from + R.segPoints, this.points.length - 1);
-    if (to - from < 2) return;
+    // partial segments would be baked into the cache forever — wait for the
+    // full span of points so no gaps are locked in
+    if (from + R.segPoints > this.points.length - 1) return;
 
     const verts = [], uvs = [], indices = [];
     let v = 0;
@@ -466,5 +475,19 @@ export class Road {
 
   attach(scene) {
     this.scene = scene;
+  }
+
+  /** Release the ribbon meshes, material and textures (teardown/tests). */
+  dispose() {
+    for (const [, mesh] of this.segments) {
+      this.scene?.remove(mesh);
+      mesh.geometry.dispose();
+    }
+    this.segments.clear();
+    if (this.material) {
+      this.material.map?.dispose();
+      this.material.roughnessMap?.dispose();
+      this.material.dispose();
+    }
   }
 }
