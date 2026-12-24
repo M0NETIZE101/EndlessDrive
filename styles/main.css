@@ -19,7 +19,13 @@ html, body {
   touch-action: none;
 }
 
-#scene { position: fixed; inset: 0; display: block; }
+#scene {
+  position: fixed;
+  inset: 0;
+  width: 100%;   /* explicit sizing — inset alone relies on the canvas's */
+  height: 100%;  /* intrinsic size behaviour in some embedders */
+  display: block;
+}
 
 .hidden { display: none !important; }
 
@@ -115,7 +121,15 @@ html, body {
 .help-grid b { text-align: right; font-weight: 600; white-space: nowrap; }
 
 /* ---------- touch controls ---------- */
+/* Mobile-only: hidden by default; the runtime touch check in Input.js and
+   the coarse-pointer media query below unhide them. Desktop users never
+   see keyboard-style steering buttons. */
 #touch { position: fixed; inset: 0; z-index: 20; pointer-events: none; }
+#touch:not(.touch-enabled) { display: none !important; }
+/* pure-CSS fallback for coarse pointers even before JS runs */
+@media (pointer: coarse) {
+  #touch:not(.touch-enabled) { display: block; }
+}
 .touch-side {
   position: absolute;
   bottom: max(18px, env(safe-area-inset-bottom));

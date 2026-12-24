@@ -30,11 +30,17 @@ const manager = new THREE.LoadingManager();
 const loader = new GLTFLoader(manager);
 hud.setLoadProgress(0.02, `world seed ${CONFIG.seed} — loading models…`);
 
-const [vanGltf, forestGltf, carsGltf, snowTreesGltf] = await Promise.all([
+const [vanGltf, forestGltf, carsGltf, snowTreesGltf, buildingsGltf] = await Promise.all([
   loader.loadAsync('assets/models/campervan.glb'),
   loader.loadAsync('assets/models/forest.glb'),
   loader.loadAsync('assets/models/road_with_cars_cartoon_style.glb'),
   loader.loadAsync('assets/models/snow_trees.glb'),
+  // demo city biome — optional asset: a missing file here must not break
+  // the boot, so it loads separately with its own catch
+  loader.loadAsync('assets/models/buildings.glb').catch((e) => {
+    console.warn('[city] buildings.glb failed to load — city biome disabled:', e);
+    return null;
+  }),
 ]);
 
 hud.setLoadProgress(0.35, 'growing the forest…');
@@ -42,7 +48,8 @@ hud.setLoadProgress(0.35, 'growing the forest…');
 // ---- world & vehicle ----
 const world = new World(CONFIG.seed, engine.scene);
 world.attachForest(forestGltf, snowTreesGltf);
-world.attachCars(carsGltf);
+world.attachCars(carsGltf, vanGltf);
+if (buildingsGltf) world.attachCity(buildingsGltf, carsGltf);
 
 hud.setLoadProgress(0.75, 'laying the road…');
 
@@ -63,15 +70,17 @@ let paused = false;
 const fpsAcc = { frames: 0, t: 0, done: false };
 
 function applySettings(s) {
-  if (s.graphics === 'auto') {
-    // re-sample: resolution of auto happens once fps data exists
-    if (fpsAcc.done) { /* keep last resolved choice */ }
-  } else {
+  if (s.graphics !== 'auto') {
+    // AUTO keeps the last resolved choice; explicit levels re-apply now
     fpsAcc.done = false;
     engine.setQuality(s.graphics);
   }
   engine.setShadows(s.shadows);
   music.setVolume(s.volume / 100);
+  // traffic toggle — despawns/respawns cleanly (pools stay allocated)
+  world.traffic?.setEnabled(!!s.traffic);
+  // inverted steering — flips manual polarity once, inside the van
+  van.invertSteer = !!s.invertSteer;
 }
 
 const menu = new Menu({
@@ -144,7 +153,7 @@ engine.start((dt) => {
     van.update(dt, input, autopilot);
   } // 'pause': frozen, world + render still run
 
-  world.update(van.position, van.roadIndex ?? 8);
+  world.update(van.position, van.roadIndex ?? 8, dt);
   cameraRig.update(dt, van);
   engine.followFocus(van.position);
   hud.update(van, autopilot || mode === 'menu');
@@ -158,9 +167,11 @@ engine.start((dt) => {
   atmoTarget.fogFar = bio.a.fogFar + (bio.b.fogFar - bio.a.fogFar) * bio.t;
   engine.updateAtmosphere(atmoTarget, dt);
 
-  // snow biome ambience: flakes + christmas music follow the snow weight
+  // snow biome ambience: flakes + christmas music follow the snow weight.
+  // L9: music only while actually playing — the menu demo drive stays
+  // silent, and pause keeps fading whatever was on out.
   snowfall.update(dt, van.position, bio.snowW);
-  music.update(bio.snowW, mode !== 'pause');
+  music.update(bio.snowW, mode === 'play');
   hud.setSnow(bio.snowW);
 
   // AUTO graphics: resolve once from ~3 s of measured fps

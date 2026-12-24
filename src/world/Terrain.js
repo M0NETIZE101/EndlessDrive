@@ -40,6 +40,29 @@ const BIOME_ORDER = ['valley', 'golden', 'alpine', 'meadow', 'snow'];
 const _grassA = new THREE.Color(), _grassB = new THREE.Color(), _rock = new THREE.Color();
 const _dirT = new THREE.Color();
 
+// reusable blended palette for the rare city biome (biomeAt returns it in
+// place of a/b when the city field spikes — filled fresh on every call)
+const _cityPal = {
+  grassA: new THREE.Color(), grassB: new THREE.Color(), rock: new THREE.Color(),
+  sky: new THREE.Color(), horizon: new THREE.Color(), fog: new THREE.Color(),
+  fogNear: 0, fogFar: 0,
+};
+
+/** Blend one palette toward the city palette by weight w (0..1). */
+function blendCity(pal, w, out) {
+  const cp = PALETTES.city;
+  if (!cp) return pal;
+  out.grassA.copy(pal.grassA).lerp(cp.grassA, w);
+  out.grassB.copy(pal.grassB).lerp(cp.grassB, w);
+  out.rock.copy(pal.rock).lerp(cp.rock, w);
+  out.sky.copy(pal.sky).lerp(cp.sky, w);
+  out.horizon.copy(pal.horizon).lerp(cp.horizon, w);
+  out.fog.copy(pal.fog).lerp(cp.fog, w);
+  out.fogNear = pal.fogNear + (cp.fogNear - pal.fogNear) * w;
+  out.fogFar = pal.fogFar + (cp.fogFar - pal.fogFar) * w;
+  return out;
+}
+
 export class Terrain {
   constructor(world) {
     this.world = world;
@@ -116,7 +139,23 @@ export class Terrain {
         goldenW *= 1 - k;                // chosen biome displaces scrub too
       }
     }
-    return { a, b, t: tEff, names, snowW, goldenW };
+    // ---- rare demo city biome ----
+    // A sparse, high-threshold field (≈900 m zones, smoothstepped at 0.90)
+    // surfaces city islands on a tiny fraction of the world. ?city=1
+    // forces weight 1 along the whole road for testing.
+    const CC = CONFIG.city;
+    let cityW = CC.debug ? 1 : smoothstep(
+      CC.threshold, CC.threshold + 0.05,
+      fbm2(x * CC.fieldScale, z * CC.fieldScale, 2, this.world.seed + 777),
+    );
+    if (cityW > 0.001) {
+      a = blendCity(a, cityW, _cityPal);
+      b = _cityPal; // the city palette is uniform — both ring slots converge
+      snowW *= 1 - cityW;   // no snowfall inside the city bowl
+      goldenW *= 1 - cityW; // and no scrub thinning
+    }
+
+    return { a, b, t: tEff, names, snowW, goldenW, cityW };
   }
 
   _buildChunk(cx, cz) {

@@ -61,6 +61,12 @@ export class Road {
       roughnessMap: R.textureVariation ? this._makeRoughnessTexture() : null,
       roughness: 0.96,
       metalness: 0,
+      // decal bias: the ribbon sits 0.09 m above the flattened bed, but on
+      // steep overlook carve slopes distant terrain quads can still win the
+      // depth test and asphalt patches/markings bleed onto hillsides
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
     });
   }
 

@@ -1,5 +1,6 @@
 /**
- * World.js — owns road + terrain + forest + landmarks and exposes shared queries.
+ * World.js — owns road + terrain + forest + landmarks + traffic + city
+ * and exposes shared queries.
  */
 import * as THREE from 'three';
 import { CONFIG } from '../config.js';
@@ -8,6 +9,10 @@ import { Terrain } from './Terrain.js';
 import { Forest } from './Forest.js';
 import { Landmarks } from './Landmarks.js';
 import { RoadsideCars } from './RoadsideCars.js';
+import { Traffic } from './Traffic.js';
+import { City } from './City.js';
+import { fbm2 } from '../utils/noise.js';
+import { smoothstep } from '../utils/math.js';
 
 export class World {
   constructor(seed, scene) {
@@ -30,10 +35,31 @@ export class World {
     this.forest.attach(this.scene);
   }
 
-  /** Parked cars from road_with_cars_cartoon_style.glb (optional asset). */
-  attachCars(carsGltf) {
+  /** Parked cars + moving traffic + city, all from the two vehicle GLBs. */
+  attachCars(carsGltf, vansGltf = null) {
     this.roadsideCars = new RoadsideCars(carsGltf, this);
     this.roadsideCars.attach(this.scene);
+    // moving traffic: cartoon cars + campervan paint variants — extraction
+    // logs if either asset is missing a variant
+    this.traffic = new Traffic(carsGltf, this, vansGltf);
+    this.traffic.attach(this.scene);
+  }
+
+  /** Demo city biome (buildings.glb + streetlights/NPCs). Optional asset. */
+  attachCity(buildingsGltf, carsGltf) {
+    this.city = new City(buildingsGltf, carsGltf, this);
+    this.city.attach(this.scene);
+  }
+
+  /**
+   * City biome weight at a position: 0 = normal wilderness, 1 = inside a
+   * city zone. ?city=1 forces 1 (debug: buildings + NPCs along every road).
+   */
+  cityWeightAt(x, z) {
+    const C = CONFIG.city;
+    if (C.debug) return 1;
+    const f = fbm2(x * C.fieldScale, z * C.fieldScale, 2, this.seed + 777);
+    return smoothstep(C.threshold, C.threshold + 0.05, f);
   }
 
   /**
@@ -71,11 +97,14 @@ export class World {
     };
   }
 
-  update(playerPos, playerIndex) {
+  /** L8: real frame dt flows through — traffic no longer assumes 60 fps. */
+  update(playerPos, playerIndex, dt = 1 / 60) {
     this.road.update(playerPos, playerIndex);
     this.terrain.update(playerPos, this.scene);
     this.forest?.update(playerPos);
     this.landmarks.update(playerPos, playerIndex);
     this.roadsideCars?.update();
+    this.traffic?.update(this.road.sAt(playerIndex ?? 8), dt);
+    this.city?.update(playerPos, playerIndex, dt);
   }
 }

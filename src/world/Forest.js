@@ -50,7 +50,12 @@ export class Forest {
     gltf.scene.updateMatrixWorld(true);
     gltf.scene.traverse((o) => {
       if (o.isMesh && o.geometry?.attributes?.position && o.geometry.attributes.color) {
-        found.push(o.geometry);
+        const geo = o.geometry;
+        // bounding box guard: compute if missing, skip broken geometries
+        // instead of throwing (a missing bbox would kill world boot)
+        if (!geo.boundingBox) geo.computeBoundingBox();
+        if (geo.boundingBox && isFinite(geo.boundingBox.max.y)) found.push(geo);
+        else console.warn('[forest] skipped a snow-tree mesh with no measurable bounds:', o.name);
       }
     });
     // trees arrive height-normalised and grounded from the extractor; keep
@@ -62,7 +67,10 @@ export class Forest {
       this.snowTrees.push(geo);
     }
     this.archetypes.push(...this.snowTrees);
+    this._disposePools();
     this._buildInstancePools();
+    // re-attach: the fresh meshes don't live in the scene yet
+    if (this.scene) this.attach(this.scene);
     this.snowArchetypes = [];
     // frosted pines (right after the regular pines) + snow trees (at the end)
     for (let i = this.pines.length; i < this.pines.length + this.frostedPines.length; i++) {
@@ -112,12 +120,13 @@ export class Forest {
     return pines;
   }
 
-  /** Merge geometries with baked-in vertex colours. */
+  /** Merge geometries with baked-in vertex colours (indexed or not). */
   _mergeParts(parts) {
     let vertCount = 0, idxCount = 0;
     for (const p of parts) {
       vertCount += p.geo.attributes.position.count;
-      idxCount += p.geo.index.count;
+      // non-indexed parts contribute one index per vertex
+      idxCount += p.geo.index ? p.geo.index.count : p.geo.attributes.position.count;
     }
     const pos = new Float32Array(vertCount * 3);
     const nrm = new Float32Array(vertCount * 3);
@@ -126,6 +135,9 @@ export class Forest {
     let vOff = 0, iOff = 0;
     for (const p of parts) {
       const pa = p.geo.attributes.position.array;
+      // L3: missing-normal guard — compute before reading .array
+      // (mirrors carGeometry.js / RoadsideCars handling)
+      if (!p.geo.attributes.normal) p.geo.computeVertexNormals();
       const na = p.geo.attributes.normal.array;
       const n = p.geo.attributes.position.count;
       pos.set(pa, vOff * 3);
@@ -135,10 +147,16 @@ export class Forest {
         col[(vOff + i) * 3 + 1] = p.color.g;
         col[(vOff + i) * 3 + 2] = p.color.b;
       }
-      const ia = p.geo.index.array;
-      for (let i = 0; i < ia.length; i++) idx[iOff + i] = ia[i] + vOff;
+      if (p.geo.index) {
+        const ia = p.geo.index.array;
+        for (let i = 0; i < ia.length; i++) idx[iOff + i] = ia[i] + vOff;
+        iOff += ia.length;
+      } else {
+        // non-indexed: emit a sequential index run for this part
+        for (let i = 0; i < n; i++) idx[iOff + i] = vOff + i;
+        iOff += n;
+      }
       vOff += n;
-      iOff += ia.length;
       p.geo.dispose();
     }
     const geo = new THREE.BufferGeometry();
@@ -272,7 +290,25 @@ export class Forest {
     });
   }
 
+  /**
+   * Dispose the current InstancedMesh pools (geometries are kept — they are
+   * the archetypes — but meshes, materials and GPU instance buffers are
+   * released). Called before a pool rebuild so attachSnowTrees can't leak a
+   * whole stale pool set per call.
+   */
+  _disposePools() {
+    for (const p of this.pools) {
+      p.mesh.removeFromParent();
+      p.mesh.dispose(); // frees the instanceMatrix InstancedBufferAttribute
+      // vertex-coloured pools get a private material; bush pools may share
+      // the archetype's material — only dispose what we created
+      if (!p.isBush) p.mesh.material.dispose();
+    }
+    this.pools = [];
+  }
+
   attach(scene) {
+    this.scene = scene;
     for (const p of this.pools) scene.add(p.mesh);
   }
 
@@ -366,6 +402,10 @@ export class Forest {
       // drier than dense dark-green forest
       const goldenW = this.world.terrain.biomeAt(x, z).goldenW;
       if (goldenW > 0.1 && fbm2(x * 0.04, z * 0.04, 1, this.world.seed + 717) < goldenW * 0.55) continue;
+
+      // city zones are built-up ground: trees give way to buildings
+      const cityW = this.world.cityWeightAt(x, z);
+      if (cityW > 0.05 && fbm2(x * 0.05, z * 0.05, 1, this.world.seed + 616) < cityW * 0.92) continue;
 
       // snow zones: frosted pines + extracted snow trees instead of the
       // summer greenery

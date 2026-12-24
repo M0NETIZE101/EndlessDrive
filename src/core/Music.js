@@ -22,6 +22,9 @@ export class Music {
     this._buffer = null;
     this._loading = false;
     this._playing = false;
+    this._src = null;        // WebAudio buffer source (null until playing)
+    this._el = null;         // <audio> fallback element
+    this._fallbackTimer = null;
   }
 
   /** Create the AudioContext + start the loop. Call from a user gesture. */
@@ -52,18 +55,35 @@ export class Music {
         this._buffer = buf;
         this._beginLoop();
         // WebAudio contexts can stay suspended under strict autoplay
-        // policies — if resume hasn't taken hold shortly after the
-        // user's click, fall back to a plain <audio> element.
-        setTimeout(() => {
-          if (!this._el && this._ctx.state === 'suspended') this._fallback();
+        // policies — if resume hasn't taken hold shortly after the user's
+        // click, fall back to a plain <audio> element. The timer is CLEARED
+        // as soon as WebAudio is actually running (update() checks every
+        // frame), so a late resume can no longer stack a second audio path
+        // on top of the first.
+        this._clearFallbackTimer();
+        this._fallbackTimer = setTimeout(() => {
+          this._fallbackTimer = null;
+          if (!this._el && this._ctx.state !== 'running') this._fallback();
         }, 2500);
       })
-      .catch((e) => console.warn('[music] load failed:', e));
+      .catch((e) => console.warn('[music] load failed:', e))
+      .finally(() => { this._loading = false; }); // L5: never stays stale
+  }
+
+  _clearFallbackTimer() {
+    if (this._fallbackTimer) {
+      clearTimeout(this._fallbackTimer);
+      this._fallbackTimer = null;
+    }
   }
 
   /** Fallback: loop an <audio> element and ramp el.volume manually. */
   _fallback() {
-    this._fallbackArmed = false;
+    // guard: never start the fallback if WebAudio is already active —
+    // that was the dual-audio overlap bug (buffer source + <audio> both
+    // playing the track at once)
+    if (this._el) return;
+    if (this._ctx && this._ctx.state === 'running' && this._src) return;
     try {
       this._el = new Audio(M.src);
       this._el.loop = true;
@@ -79,6 +99,7 @@ export class Music {
     src.loop = true;
     src.connect(this._gain);
     src.start();
+    this._src = src;
     this._playing = true;
   }
 
@@ -89,6 +110,8 @@ export class Music {
    */
   update(snowW, active = true) {
     if (!this._playing) return;
+    // WebAudio finally resumed → the fallback is no longer needed
+    if (this._ctx && this._ctx.state === 'running') this._clearFallbackTimer();
     const inSnow = active && snowW >= M.enterWeight;
     const target = inSnow ? this.volume * M.maxGain : 0;
 
@@ -109,5 +132,40 @@ export class Music {
   /** Settings changed — apply immediately (no long fade when sliding). */
   setVolume(v01) {
     this.volume = v01;
+  }
+
+  /** Stop playback and release everything (pause / teardown). */
+  stop() {
+    this._clearFallbackTimer();
+    this._playing = false;
+    if (this._src) {
+      try { this._src.stop(); } catch (e) { /* already stopped */ }
+      try { this._src.disconnect(); } catch (e) { /* noop */ }
+      this._src = null;
+    }
+    if (this._el) {
+      try { this._el.pause(); } catch (e) { /* noop */ }
+      this._el.src = '';
+      this._el = null;
+    }
+  }
+
+  /**
+   * Full teardown: stop() + close the AudioContext and drop the gain node.
+   * The Music object cannot play again after this without a new start().
+   */
+  dispose() {
+    this.stop();
+    if (this._ctx) {
+      try { this._ctx.close(); } catch (e) { /* noop */ }
+      this._ctx = null;
+    }
+    if (this._gain) {
+      try { this._gain.disconnect(); } catch (e) { /* noop */ }
+      this._gain = null;
+    }
+    this._started = false;
+    this._buffer = null;
+    this._loading = false;
   }
 }

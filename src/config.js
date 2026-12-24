@@ -37,6 +37,25 @@ export const CONFIG = {
     bodyRoll: 0.018,      // visual lean per m/s² of lateral force (clamped)
     squat: 0.008,         // visual pitch under accel/brake (rad per m/s²)
     bumpOffroad: 0.05,    // chassis noise off the tarmac
+    gravity: 9.81,        // m/s² — the slope term accelerates you downhill
+                          //   and makes climbs cost speed (road awareness)
+    maxDt: 0.05,          // physics dt clamp (s) — spikes after stalls
+
+    // axle tire model (the "heavy van, not a bicycle" upgrade):
+    // lateral tire forces saturate with slip instead of decaying forever
+    tireStiffness: 14,    // 1/s: lateral force builds at this rate per slip
+    tireSaturation: 11.5, // m/s²: max lateral acceleration per axle (μ·g)
+    understeerBias: 0.82, // rear/front axle grip ratio — front saturates
+                          //   first at speed → gentle, safe understeer
+    turnInLag: 3.2,       // 1/s: front-axle response delay at speed (the
+                          //   wheel loads up before the van commits)
+    brakeFrontBoost: 0.5, // braking transfers load to the front axle → more
+                          //   front grip (0.5 = +50 % at full brake)
+    accelFrontDrop: 0.35, // acceleration unloads the front axle → less grip
+    rollSpring: 34,       // chassis roll spring (1/s²) — weighty lean
+    rollDamp: 6.4,        // chassis roll damping (1/s)
+    pitchSpring: 38,      // chassis pitch spring (1/s²)
+    pitchDamp: 6.8,       // chassis pitch damping (1/s)
   },
 
   // ---- road ----
@@ -79,6 +98,11 @@ export const CONFIG = {
                  sky: '#5596d6', horizon: '#d8e8dc', fog: '#d0e2d6', fogNear: 130, fogFar: 560 },
       snow:    { grassA: '#eef2f7', grassB: '#d9e2ec', rock: '#9aa6b4',
                  sky: '#a9c3de', horizon: '#eef4fa', fog: '#e2ecf6', fogNear: 55,  fogFar: 340 },
+      // demo "city" biome (extremely rare — see CONFIG.city): hazy concrete
+      // palette, warmer light for streetlight contrast. NOT in the menu
+      // biome ring — it surfaces only where the sparse city field spikes.
+      city:    { grassA: '#8f8f8a', grassB: '#7c7c76', rock: '#66665f',
+                 sky: '#7f97b3', horizon: '#d8dde2', fog: '#ccd2d8', fogNear: 95, fogFar: 420 },
     },
     spawnBiomeRadius: 650, // metres around the spawn the menu's biome choice locks in
     treeLine: 46,         // altitude (over base 0) above which trees thin out
@@ -95,6 +119,28 @@ export const CONFIG = {
     fallSpeed: 2.1,       // m/s downward base
     drift: 1.6,           // m/s lateral wander
     flakeSize: 0.26,
+  },
+
+  // ---- rare demo "city" biome ----
+  // Experimental. A sparse, high-threshold noise field decides city zones
+  // (a tiny fraction of the world); inside one, buildings from
+  // buildings.glb line the road with setback, streetlights + street strips
+  // from the traffic GLB appear, and NPC pedestrians spawn (CITY ONLY —
+  // never in valleys, passes, or snow wilderness). ?city=1 forces city
+  // weight to 1 along the whole road for testing.
+  city: {
+    debug: params.get('city') === '1',
+    fieldScale: 0.0011,   // sparse field frequency (≈900 m zones)
+    threshold: 0.9,       // weight = smoothstep(threshold, threshold+0.05, field)
+    buildingSpacing: 20,  // metres between building slots along the road
+    buildingOffsetMin: 12, // setback from the tarmac edge (clearance, m)
+    buildingOffsetMax: 26,
+    lightSpacing: 32,     // metres between streetlights
+    lightOffset: 6.4,     // metres from the centreline (just off the tarmac)
+    lightHeight: 4.6,     // normalised streetlight pole height (m)
+    npcSpacing: 26,       // metres between NPC sidewalk spots
+    npcCount: 24,         // instanced NPC pool cap
+    streetEvery: 140,     // metres between city street-strip (plaza) slots
   },
 
   // ---- christmas music (snow biome) ----
@@ -160,6 +206,25 @@ export const CONFIG = {
     poolPerVariant: 8,    // ring-buffer instances per car colour
   },
 
+  // ---- AI traffic (same GLB as the parked cars: Car1/Car2 subtrees,
+  //      plus campervan.glb paint variants) ----
+  traffic: {
+    length: 4.4,          // normalised car length (m) — matches roadside cars
+    vanLength: 4.7,       // traffic campervans match the player van scale
+    vanVariants: ['Blue', 'Orange'], // paint variants used as traffic vans
+    capPerVariant: 6,     // instances per colour pool (4 pools now)
+    sameDirCount: 4,      // cruising vehicles kept ahead in the player's lane
+    oncomingCount: 4,     // oncoming vehicles kept ahead in the other lane
+    speedMin: 12,         // cruise speed range (m/s)
+    speedMax: 18,
+    spawnAheadMin: 170,   // spawn window ahead of the player (m of road arc)
+    spawnAheadMax: 300,
+    despawnBehind: 100,   // drop vehicles this far behind the player (m)
+    headway: 1.8,         // seconds of following distance to the vehicle ahead
+    laneOffset: 0.45,     // lane centre as a fraction of road.halfWidth
+                          //   (same convention as the van / autopilot)
+  },
+
   // ---- camera ----
   camera: {
     fov: 62,
@@ -190,5 +255,13 @@ export const CONFIG = {
   autopilot: {
     cruise: 21,           // target speed m/s
     lookahead: 1.5,       // seconds of road ahead to aim at
+    steerGain: 2.2,       // P gain on the heading error — the old hardcoded
+                          //   3.0 with no damping made the demo zigzag
+    steerDamp: 0.45,      // D term: yaw-rate damping, opposes steer while the
+                          //   nose is already swinging toward the target
+    steerErrDamp: 0.12,   // D term 2: low-passed heading-error derivative —
+                          //   damps the lane weave without dulling the turn
+    // ?debug=ap — log + visualise the lookahead target vs heading error
+    debug: params.get('debug') === 'ap',
   },
 };

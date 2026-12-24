@@ -42,6 +42,15 @@ export class Campervan {
     this._groundPitch = 0;
     this._groundRoll = 0;
     this._steerInput = 0; // smoothed driver input (wheelAngle's rate limit)
+    this.invertSteer = false; // settings: flip manual steering polarity
+    // chassis spring state (visual roll/pitch have momentum)
+    this._rollVel = 0;
+    this._pitchVel = 0;
+    this._latDemand = 0;  // last frame's lateral tire demand (m/s²) —
+                          // drives the understeer/oversteer balance
+    // autopilot PD state (decoupled damping needs the error derivative)
+    this._apErrRate = 0;
+    this._apLastErr = 0;
     // scratch: `forward` returns this (never retained across frames)
     this._fwd = new THREE.Vector3();
   }
@@ -149,8 +158,13 @@ export class Campervan {
 
   /** Snap back onto the tarmac in the right lane, facing down the road. */
   resetToRoad() {
+    // L7: never assume points[8] exists — fall back to the last grown point
+    const pts = this.world.road.points;
     const info = this.world.roadInfoAt(this.position.x, this.position.z);
-    const p = info?.point ?? this.world.road.points[8];
+    const p = info?.point
+      ?? pts[Math.min(8, pts.length - 1)]
+      ?? pts[pts.length - 1];
+    if (!p) return; // degenerate world (no road yet) — keep current pose
     const rx = p.dirZ, rz = -p.dirX; // right = up × forward
     const lane = CONFIG.road.halfWidth * 0.45;
     this.position.set(p.x + rx * lane, p.y, p.z + rz * lane);
@@ -174,12 +188,29 @@ export class Campervan {
   }
 
   update(dt, input, autopilot) {
+    // ---- dt clamping ----
+    // frame spikes (tab stalls, chunk-build hitches) must not teleport the
+    // van through corners — the same physics runs, just in smaller bites.
+    let steps = 1;
+    if (dt > V.maxDt) steps = Math.min(4, Math.ceil(dt / V.maxDt));
+    const h = dt / steps;
+    for (let s = 0; s < steps; s++) this._step(h, input, autopilot);
+  }
+
+  /** One physics sub-step of at most V.maxDt seconds. */
+  _step(dt, input, autopilot) {
     // ---- inputs (autopilot can be overridden by the player) ----
     let steerCmd = input.steer;
     let throttle = input.throttle;
     let brake = input.brake;
     if (autopilot && Math.abs(input.steer) < 0.1 && !brake) {
       ({ steerCmd, throttle, brake } = this._autopilotInputs());
+      // NOTE: invertSteer deliberately does NOT apply here — the autopilot
+      // computes its command from world-space heading error, so flipping
+      // it would steer AWAY from the lane (the double-inversion trap)
+    } else {
+      // inverted steering (settings): flip the driver's polarity ONCE here
+      if (this.invertSteer) steerCmd = -steerCmd;
     }
     // smooth the driver's steering command itself so keyboard/touch taps
     // never jerk the wheel
@@ -188,22 +219,31 @@ export class Campervan {
 
     // ---- steering & angular inertia ----
     // the steering wheel has speed-faded authority and a rate limit; the
-    // yaw rate then chases the bicycle target at V.yawResponse — angular
+    // yaw rate then chases the axle-model target at V.yawResponse — angular
     // inertia is what makes this feel like a four-wheeler, not a rail car.
     // Uses last frame's fwdSpeed (this.speed), which is the standard trick
     // to break the steering/projection circular dependency.
     const speedFade = 1 / (1 + Math.abs(this.speed) * V.steerFade);
     const targetWheel = steerCmd * V.maxSteer * speedFade;
-    this.wheelAngle = damp(this.wheelAngle, targetWheel, V.steerRate, dt);
+    // speed-coupled front-axle turn-in delay: at speed the front tires need
+    // to load up before the van commits, so wheel response deliberately lags
+    const turnInLag = 1 / (1 + Math.abs(this.speed) * V.turnInLag * 0.015);
+    this.wheelAngle = damp(this.wheelAngle, targetWheel, V.steerRate * turnInLag, dt);
 
     // turn-in scaling: authority ramps from zero below V.turnInSpeed so
     // the van never pirouettes at a standstill. Note the bicycle term's
     // sign is naturally correct in reverse (negative fwdSpeed flips the
     // yaw, so the nose sweeps opposite the steer — like a real car).
     const turnIn = clamp(Math.abs(this.speed) / V.turnInSpeed, 0, 1);
+    // understeer/oversteer balance from the tire model's last lateral
+    // demand (_latDemand, m/s²): as it approaches saturation the front axle
+    // can't add more yaw (safe understeer); hard throttle on an already
+    // loaded rear axle lets it step out a little (oversteer hint).
+    const satF = clamp(1 - Math.abs(this._latDemand) / V.tireSaturation, 0.55, 1);
+    const rearLoose = 1 + (throttle > 0.5 && this._latDemand < 0 ? 0.12 : 0);
     const yawTarget = (this.speed / V.wheelbase) * Math.tan(this.wheelAngle)
       * (1 + V.yawRateBoost * speedFade)
-      * turnIn;
+      * turnIn * (0.55 + 0.45 * satF) * rearLoose;
     // sanity clamp on the target itself (steep lock at speed)
     const maxYaw = Math.min(2.0, 12 / Math.max(Math.abs(this.speed), 1) + 0.3);
     const yawResponse = this.onRoad ? V.yawResponse : V.yawResponseOffroad;
@@ -220,7 +260,12 @@ export class Campervan {
 
     // ---- longitudinal forces (on fwdSpeed) ----
     const maxSpeed = this.onRoad ? V.maxSpeedRoad : V.maxSpeedOffroad;
-    let dv = 0;
+    // road-surface awareness: gravity along the body's forward axis. The
+    // ground pitch is signed nose-down (see _groundPitch below), so a climb
+    // (nose up) decelerates the van and a descent lets it run away —
+    // matches what the road grades in Road.js actually do to the terrain.
+    const slopeAccel = V.gravity * Math.sin(this._groundPitch);
+    let dv = slopeAccel;
     if (throttle > 0) dv += throttle * V.accel * (fwdSpeed < 0 ? 2.2 : 1);
     if (brake > 0) {
       if (fwdSpeed > 0.4) dv -= brake * V.brake;
@@ -232,11 +277,22 @@ export class Campervan {
     const accel = dv; // m/s², pre-integration — drives the squat
     fwdSpeed = clamp(fwdSpeed + accel * dt, -V.reverseSpeed, maxSpeed);
 
-    // ---- lateral tire grip ----
-    // exponential decay at the grip rate: hard on tarmac (corners carve),
-    // loose on grass (slides linger). Frame-rate independent by construction.
-    const gripRate = this.onRoad ? V.grip : V.offroadGrip;
-    latSpeed *= Math.exp(-gripRate * dt);
+    // ---- lateral tire grip (slip-angle-aware, saturating) ----
+    // The tire force builds linearly with the slip (slip angle × stiffness)
+    // and then SATURATES at tireSaturation (μ·g): a real tire can only push
+    // so hard. The old exponential decay had no ceiling, so the van could
+    // change direction as hard as the steering asked — bicycle-snappy. On
+    // grass the saturation ceiling and stiffness both drop (slides linger).
+    // Weight transfer: braking loads the front axle (more grip), hard
+    // acceleration unloads it.
+    const surface = this.onRoad ? 1 : V.offroadGrip / V.grip;
+    const loadShift = brake * V.brakeFrontBoost - throttle * V.accelFrontDrop;
+    const gripRate = V.grip * surface * (1 + loadShift);
+    const sat = V.tireSaturation * surface;
+    // velocity-form tire curve: linear region, then flat at the μ ceiling
+    let latAcc = -clamp(latSpeed * gripRate, -sat, sat);
+    this._latDemand = Math.abs(latAcc); // feeds the yaw model next frame
+    latSpeed += latAcc * dt;
 
     // ---- reconstruct world velocity + integrate position ----
     this.speed = fwdSpeed;
@@ -279,15 +335,18 @@ export class Campervan {
     this._groundRoll = damp(this._groundRoll, gr, 6, dt);
 
     // ---- body language ----
-    // restrained weight transfer: squat from the clamped longitudinal
-    // accel, lean from the lateral (centrifugal) force this.speed * angVel,
-    // both clamped so crests + hard braking stay readable. Pre-integration
-    // values keep the pose frame-rate independent.
+    // restrained weight transfer, now on SECOND-ORDER chassis springs
+    // (spring + damper) instead of a first-order follow: the body keeps a
+    // little momentum after the force goes away, which is what makes the
+    // van feel heavy over crests and in S-bends. Separate from the heading
+    // integrator — visual only.
     const latForce = clamp(this.speed * this.angVel, -6, 6); // m/s², clamped
     const targetRoll = this._groundRoll - latForce * V.bodyRoll;
     const targetPitch = this._groundPitch + clamp(accel, -8, 8) * V.squat * Math.sign(this.speed || 1) * -1;
-    this.pitch = damp(this.pitch, targetPitch, 4, dt);
-    this.roll = damp(this.roll, targetRoll, 4, dt);
+    this._rollVel += ((targetRoll - this.roll) * V.rollSpring - this._rollVel * V.rollDamp) * dt;
+    this.roll += this._rollVel * dt;
+    this._pitchVel += ((targetPitch - this.pitch) * V.pitchSpring - this._pitchVel * V.pitchDamp) * dt;
+    this.pitch += this._pitchVel * dt;
 
     this._applyTransform();
   }
@@ -300,6 +359,16 @@ export class Campervan {
   }
 
   // ---- autopilot: aim at a point ahead on the road, cruise sensibly ----
+  /**
+   * Steering is a PD law on the heading error. The old pure-P controller
+   * (err × 3.0, no damping) oscillated: every correction overshot the lane
+   * centre, so the demo drive zigzaged with a steering sign flip every
+   * ~50 m. The D term (yaw-rate damping) opposes the steer while the nose
+   * is already swinging toward the target, which settles the van onto the
+   * lane; the recovery lookahead is now WIDENED (not shortened) when far
+   * from the centreline, so re-centering aims ahead instead of hooking.
+   * ?debug=ap logs + visualises target vs error (off by default).
+   */
   _autopilotInputs() {
     const A = CONFIG.autopilot;
     const road = this.world.road;
@@ -315,9 +384,22 @@ export class Campervan {
       )));
     }
 
-    // lateral offset: ease off while re-centering
+    // aim at the lane centre with a MINIMUM ARC LOOKAHEAD (18 m even at a
+    // crawl — speed-scaled alone aimed 4 points ahead and twitched) and a
+    // SIGNED lane error folded into the target offset: the aim point sits
+    // proportionally further toward the road centre than the van's signed
+    // offset, which kills steady-state drift without sharp cut-backs.
+    const lane = CONFIG.road.halfWidth * 0.45;
     const here = this.world.roadInfoAt(this.position.x, this.position.z);
-    const lat = here ? here.dist : 10;
+    let signedLat = 0;
+    if (here?.point) {
+      const p0 = here.point;
+      // side of the road direction: +1 = van right of the centreline
+      const sx = this.position.x - p0.x, sz = this.position.z - p0.z;
+      signedLat = sx * p0.dirZ - sz * p0.dirX;
+    }
+    // cruise speed: curvature ahead + ease off while re-centering
+    const lat = Math.abs(signedLat);
     const targetSpeed = Math.min(
       A.cruise,
       A.cruise / (1 + maxCurv * 14),
@@ -326,19 +408,51 @@ export class Campervan {
     const throttle = this.speed < targetSpeed ? 1 : 0;
     const brake = this.speed > targetSpeed * 1.12 ? 1 : 0;
 
-    // aim closer while far from the centreline (recover), further when settled
-    const look = A.lookahead * (lat > 3 ? 0.7 : 1);
-    const aheadIdx = Math.min(idx + Math.max(4, Math.round(this.speed * look / CONFIG.road.step)), road.points.length - 1);
+    const look = A.lookahead * (lat > 3 ? 1.6 : 1);
+    const lookDist = Math.max(this.speed * look, 18); // minimum arc distance
+    const aheadIdx = Math.min(idx + Math.max(4, Math.round(lookDist / CONFIG.road.step)), road.points.length - 1);
     const target = road.points[aheadIdx];
-    // keep the lane: aim down the middle of the right lane
-    const lane = CONFIG.road.halfWidth * 0.45;
-    const tx = target.x + target.dirZ * lane;
-    const tz = target.z - target.dirX * lane;
+    // signed error correction: signedLat is measured from the CENTRELINE,
+    // so the correction acts on the error relative to the lane centre
+    // (lane offset) — aiming 35 % past it, clamped
+    const aimLane = lane - clamp(signedLat - lane, -3, 3) * 0.35;
+    const tx = target.x + target.dirZ * aimLane;
+    const tz = target.z - target.dirX * aimLane;
     const dx = tx - this.position.x, dz = tz - this.position.z;
     const desired = Math.atan2(dx, dz);
     const err = angleDelta(this.heading, desired);
-    const steerCmd = clamp(err * 3.0, -1, 1);
+    // P on the error, D decoupled into two terms: yaw-rate damping (the
+    // nose is already swinging toward the target) and a LOW-PASSED error
+    // derivative (the error itself is closing) — the raw derivative picks
+    // up per-substep noise; the smoothed one damps the weave, not the turn
+    const dtRef = 1 / 60;
+    const rawRate = (err - this._apLastErr) / dtRef;
+    this._apLastErr = err;
+    this._apErrRate = damp(this._apErrRate, rawRate, 8, dtRef);
+    const steerCmd = clamp(
+      err * A.steerGain - this.angVel * A.steerDamp - this._apErrRate * A.steerErrDamp,
+      -1, 1,
+    );
 
+    if (A.debug) this._apDebug(err, steerCmd, tx, tz, aheadIdx);
     return { steerCmd, throttle, brake };
+  }
+
+  /** ?debug=ap diagnostics: sparse console log + a target marker in the scene. */
+  _apDebug(err, steerCmd, tx, tz, aheadIdx) {
+    this._apFrame = (this._apFrame || 0) + 1;
+    if (this._apFrame % 60 === 0) {
+      console.log(`[ap] idx=${aheadIdx} err=${err.toFixed(3)} steer=${steerCmd.toFixed(3)} ` +
+        `yawRate=${this.angVel.toFixed(3)} lat=${this._apLat || '-'}`);
+    }
+    if (!this._apMarker) {
+      const geo = new THREE.SphereGeometry(0.35, 8, 6);
+      const mat = new THREE.MeshBasicMaterial({ color: 0xff00ff, depthTest: false });
+      this._apMarker = new THREE.Mesh(geo, mat);
+      this._apMarker.renderOrder = 999;
+      this.world.scene?.add(this._apMarker);
+    }
+    this._apMarker.position.set(tx, this.world.heightAt(tx, tz) + 1.2, tz);
+    this._apMarker.visible = true;
   }
 }

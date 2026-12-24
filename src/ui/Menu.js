@@ -9,9 +9,12 @@
  *           behind as the "background art")
  *   pause — RESUME, SETTINGS                       (Esc during play)
  *
- * Settings (persisted to localStorage): graphics AUTO/HIGH/LOW, shadows
- * ON/OFF, volume 0-100. Changing the biome on the main view re-locks the
- * spawn area biome before the drive starts.
+ * Settings (persisted to localStorage): graphics AUTO/HIGH/MEDIUM/LOW,
+ * shadows ON/OFF, traffic ON/OFF, inverted steering ON/OFF, volume 0-100.
+ * Volume is applied live on every input tick but only WRITTEN to
+ * localStorage on release/change (debounced) — dragging the slider no
+ * longer hammers storage. Changing the biome on the main view re-locks
+ * the spawn area biome before the drive starts.
  */
 import { CONFIG } from '../config.js';
 
@@ -31,11 +34,16 @@ export function loadSettings() {
     if (s) return {
       graphics: ['auto', 'high', 'medium', 'low'].includes(s.graphics) ? s.graphics : 'auto',
       shadows: s.shadows !== false,
+      traffic: s.traffic !== false,       // default ON (legacy saves predate it)
+      invertSteer: s.invertSteer === true, // default OFF
       volume: typeof s.volume === 'number' ? s.volume : 70,
       biome: BIOMES.some((b) => b.id === s.biome) ? s.biome : CONFIG.snow.spawnBiome,
     };
   } catch (e) { /* fresh start */ }
-  return { graphics: 'auto', shadows: true, volume: 70, biome: CONFIG.snow.spawnBiome };
+  return {
+    graphics: 'auto', shadows: true, traffic: true, invertSteer: false,
+    volume: 70, biome: CONFIG.snow.spawnBiome,
+  };
 }
 
 function saveSettings(s) {
@@ -74,28 +82,32 @@ export class Menu {
       this.cb.onSettings(this.settings); // re-lock the spawn biome live (demo recolours)
     });
 
-    // settings controls
-    document.querySelectorAll('#menu-settings .seg[data-setting="graphics"] button')
-      .forEach((b) => b.addEventListener('click', () => {
-        this.settings.graphics = b.dataset.value;
-        this._syncSettings();
-        this.cb.onSettings(this.settings);
-      }));
-    document.querySelectorAll('#menu-settings .seg[data-setting="shadows"] button')
-      .forEach((b) => b.addEventListener('click', () => {
-        this.settings.shadows = b.dataset.value === 'on';
-        this._syncSettings();
-        this.cb.onSettings(this.settings);
-      }));
+    const bindSeg = (key, apply) => {
+      document.querySelectorAll(`#menu-settings .seg[data-setting="${key}"] button`)
+        .forEach((b) => b.addEventListener('click', () => {
+          apply(b.dataset.value);
+          this._syncSettings();
+          this.cb.onSettings(this.settings);
+        }));
+    };
+    bindSeg('graphics', (v) => { this.settings.graphics = v; });
+    bindSeg('shadows', (v) => { this.settings.shadows = v === 'on'; });
+    bindSeg('traffic', (v) => { this.settings.traffic = v === 'on'; });
+    bindSeg('invert', (v) => { this.settings.invertSteer = v === 'on'; });
     const vol = document.getElementById('volume');
+    // volume: apply live on every tick, but persist only on release/blur
+    // (a drag fires dozens of input events — no localStorage spam)
     vol.addEventListener('input', () => {
       this.settings.volume = Number(vol.value);
-      this._syncSettings();
+      document.getElementById('volume-value').textContent = `${this.settings.volume}%`;
       this.cb.onSettings(this.settings);
+      this._persistVolumeSoon();
     });
+    vol.addEventListener('change', () => this._persistVolumeNow());
+    vol.addEventListener('blur', () => this._persistVolumeNow());
 
     this._refreshBiome();
-    this._syncSettings();
+    this._syncSettings(false); // L4: mount only syncs the DOM — no write
 
     const seedPill = document.getElementById('seed-pill');
     if (seedPill) seedPill.textContent = `seed ${CONFIG.seed}`;
@@ -145,15 +157,37 @@ export class Menu {
     el.dataset.biome = b.id;
   }
 
-  _syncSettings() {
+  /** Mirror settings onto the UI. `persist=false` skips the localStorage
+   * write (used on mount — the initial sync must not re-save defaults). */
+  _syncSettings(persist = true) {
     document.querySelectorAll('#menu-settings .seg').forEach((seg) => {
       const key = seg.dataset.setting;
-      const val = key === 'graphics' ? this.settings.graphics : (this.settings.shadows ? 'on' : 'off');
+      const val = {
+        graphics: this.settings.graphics,
+        shadows: this.settings.shadows ? 'on' : 'off',
+        traffic: this.settings.traffic ? 'on' : 'off',
+        invert: this.settings.invertSteer ? 'on' : 'off',
+      }[key];
+      if (val === undefined) return;
       seg.querySelectorAll('button').forEach((b) => b.classList.toggle('active', b.dataset.value === val));
     });
     const vol = document.getElementById('volume');
     vol.value = this.settings.volume;
     document.getElementById('volume-value').textContent = `${this.settings.volume}%`;
+    if (persist) saveSettings(this.settings);
+  }
+
+  /** Debounced volume persistence — one write at most per 400 ms of dragging. */
+  _persistVolumeSoon() {
+    if (this._volTimer) return;
+    this._volTimer = setTimeout(() => {
+      this._volTimer = null;
+      saveSettings(this.settings);
+    }, 400);
+  }
+
+  _persistVolumeNow() {
+    if (this._volTimer) { clearTimeout(this._volTimer); this._volTimer = null; }
     saveSettings(this.settings);
   }
 }

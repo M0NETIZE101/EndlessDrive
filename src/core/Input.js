@@ -30,7 +30,12 @@ export class Input {
     bind('t-gas', 'gas');
     bind('t-brake', 'brake');
 
-    if ('ontouchstart' in window) document.getElementById('touch')?.classList.remove('hidden');
+    // touch-capable runtime detection: coarse pointer OR real touch events
+    // (some desktops report 'ontouchstart' — require both signals, or a
+    // coarse primary pointer, before showing the on-screen buttons)
+    const isTouch = (navigator.maxTouchPoints > 0 && matchMedia('(pointer: coarse)').matches)
+      || (navigator.maxTouchPoints > 0 && 'ontouchstart' in window && !matchMedia('(hover: hover)').matches);
+    if (isTouch) document.getElementById('touch')?.classList.add('touch-enabled');
   }
 
   /** true only on the frame the key goes down (edge trigger) */
