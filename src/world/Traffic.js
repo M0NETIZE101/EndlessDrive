@@ -141,21 +141,46 @@ export class Traffic {
   }
 
   /**
-   * L1: claim the next ring slot in `pool`, first evicting any logical
-   * vehicle that still owns that (pool, slot) pair — otherwise the old
-   * vehicle would keep writing matrices into a slot the new owner also
-   * writes (aliasing: two cars teleporting into the same body).
+   * L1: claim a ring slot in `pool` that no live vehicle owns. Removals
+   * zero-scale their instance, so reusing a freed slot is invisible; only
+   * when EVERY slot is owned does the current owner of pool.next get
+   * evicted — otherwise two vehicles would fight over one instance matrix
+   * (aliasing: two cars teleporting into the same body).
    */
   _claimSlot(pool) {
-    for (let i = this.vehicles.length - 1; i >= 0; i--) {
-      const o = this.vehicles[i];
-      if (o.pool === pool && o.slot === pool.next) this.vehicles.splice(i, 1);
+    const owned = new Set();
+    for (const o of this.vehicles) if (o.pool === pool) owned.add(o.slot);
+    let slot = -1;
+    for (let k = 0; k < pool.cap; k++) {
+      const cand = (pool.next + k) % pool.cap;
+      if (!owned.has(cand)) { slot = cand; break; }
     }
-    const slot = pool.next;
-    pool.next = (pool.next + 1) % pool.cap;
+    if (slot < 0) {
+      // all slots owned — evict pool.next's owner and take its slot
+      for (let i = this.vehicles.length - 1; i >= 0; i--) {
+        const o = this.vehicles[i];
+        if (o.pool === pool && o.slot === pool.next) {
+          this._hideInstance(o);
+          this.vehicles.splice(i, 1);
+          break;
+        }
+      }
+      slot = pool.next;
+    }
+    pool.next = (slot + 1) % pool.cap;
     pool.mesh.count = Math.min(pool.mesh.count + 1, pool.cap);
     pool.dirty = true;
     return slot;
+  }
+
+  /**
+   * Zero-scale a vehicle's instance matrix on removal — a freed ring slot
+   * keeps its last matrix otherwise, leaving despawned cars visible.
+   */
+  _hideInstance(v) {
+    this._scratch.m.makeScale(0, 0, 0);
+    v.pool.mesh.setMatrixAt(v.slot, this._scratch.m);
+    v.pool.dirty = true;
   }
 
   /**
@@ -268,6 +293,7 @@ export class Traffic {
       const behind = v.s < playerS - T.despawnBehind;
       const tooFar = v.s > road.s - R.step * 4;
       if (!this.enabled || behind || tooFar) {
+        this._hideInstance(v);
         this.vehicles.splice(i, 1);
         continue;
       }
@@ -283,9 +309,21 @@ export class Traffic {
         }
         const pv = this.world.van;
         if (pv) {
+          // the player leads ONLY from the same lane: on the right-hand
+          // (same-direction) side of the centreline. Oncoming-lane traffic
+          // must cruise past instead of braking for a car that isn't there.
           const pArc = road.sAt(pv.roadIndex ?? 0);
-          const gap = pArc - v.s;
-          if (gap > 0 && gap < leadGap) { leadGap = gap; leadSpeed = Math.max(0, pv.speed); }
+          const cp = road.points[pv.roadIndex ?? 0];
+          let sameLane = false;
+          if (cp) {
+            // right = up × forward = (dirZ, -dirX); lateral = dot(pos − p, right)
+            const lateral = (pv.position.x - cp.x) * cp.dirZ - (pv.position.z - cp.z) * cp.dirX;
+            sameLane = lateral > 0;
+          }
+          if (sameLane) {
+            const gap = pArc - v.s;
+            if (gap > 0 && gap < leadGap) { leadGap = gap; leadSpeed = Math.max(0, pv.speed); }
+          }
         }
         const target = leadGap < Infinity ? this._followSpeed(v, v.s + leadGap, leadSpeed) : v.baseSpeed;
         v.speed += Math.max(-6, Math.min(3, target - v.speed)) * dt * 2;
@@ -296,7 +334,7 @@ export class Traffic {
       }
 
       const pose = this._lanePose(v.s, v.sameDir);
-      if (!pose) { this.vehicles.splice(i, 1); continue; }
+      if (!pose) { this._hideInstance(v); this.vehicles.splice(i, 1); continue; }
       v.x = pose.x; v.z = pose.z; v.yaw = pose.yaw;
       v.y = this.world.heightAt(pose.x, pose.z);
       // ground conforming (sample along the travel heading)

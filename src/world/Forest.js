@@ -51,6 +51,19 @@ export class Forest {
     gltf.scene.traverse((o) => {
       if (o.isMesh && o.geometry?.attributes?.position && o.geometry.attributes.color) {
         const geo = o.geometry;
+        // corrupt-index guard: snow_trees.glb has meshes whose index values
+        // point past the position buffer — they would render garbage (or
+        // throw on some drivers), so skip those meshes entirely
+        if (geo.index) {
+          const ia = geo.index.array;
+          const limit = geo.attributes.position.count;
+          for (let i = 0; i < ia.length; i++) {
+            if (ia[i] >= limit) {
+              console.warn(`[forest] skipped corrupt-index snow-tree mesh: ${o.name} (index ${ia[i]} >= ${limit} vertices)`);
+              return;
+            }
+          }
+        }
         // bounding box guard: compute if missing, skip broken geometries
         // instead of throwing (a missing bbox would kill world boot)
         if (!geo.boundingBox) geo.computeBoundingBox();
@@ -175,9 +188,8 @@ export class Forest {
   // ------------------------------------------------------------ bushes (from forest.glb)
 
   _extractBushes(gltf) {
-    // Z-up asset → Y-up world
+    // forest.glb is already Y-up — no rotation bake needed
     const root = gltf.scene;
-    root.rotation.x = -Math.PI / 2;
     root.updateMatrixWorld(true);
 
     const geometries = [];
@@ -313,6 +325,25 @@ export class Forest {
     this.pools = [];
   }
 
+  /**
+   * Replant from scratch: zero every pool instance (scale 0 — a freed slot
+   * keeps its last matrix otherwise), reset counts/next indices, and clear
+   * the planted-chunk record so update() re-plants every chunk in range.
+   * Called by World.setSpawnBiome on a real biome change, so the spawn
+   * area repopulates with the new biome's trees (mirrors city.reset()).
+   */
+  reset() {
+    const zero = new THREE.Matrix4().makeScale(0, 0, 0);
+    for (const p of this.pools) {
+      for (let i = 0; i < p.capacity; i++) p.mesh.setMatrixAt(i, zero);
+      p.mesh.count = 0;
+      p.next = 0;
+      p.dirty = true;
+      p.mesh.instanceMatrix.needsUpdate = true;
+    }
+    this.chunks.clear();
+  }
+
   attach(scene) {
     this.scene = scene;
     for (const p of this.pools) scene.add(p.mesh);
@@ -411,6 +442,7 @@ export class Forest {
 
       // city zones are built-up ground: trees give way to buildings
       const cityW = this.world.cityWeightAt(x, z);
+      if (cityW > 0.5) continue; // town proper — no forest trees at all
       if (cityW > 0.05 && fbm2(x * 0.05, z * 0.05, 1, this.world.seed + 616) < cityW * 0.92) continue;
 
       // snow zones: frosted pines + extracted snow trees instead of the

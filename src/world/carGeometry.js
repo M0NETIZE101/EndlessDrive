@@ -60,7 +60,12 @@ export function undoVanVariantRoll(model, bakedQuat) {
   model.updateMatrixWorld(true);
 }
 
-/** Merge parts [{geo, color}] into one vertex-coloured geometry. */
+/**
+ * Merge parts [{geo, color | colors}] into one vertex-coloured geometry.
+ * `color` is a single THREE.Color for every vertex of the part (cars);
+ * `colors` is a Float32Array of 3 linear floats per vertex, matching the
+ * position count (texture-sampled vans).
+ */
 export function mergeCarParts(parts) {
   let vertCount = 0, idxCount = 0;
   for (const p of parts) {
@@ -81,10 +86,15 @@ export function mergeCarParts(parts) {
       p.geo.computeVertexNormals();
       nrm.set(p.geo.attributes.normal.array, vOff * 3);
     }
-    for (let i = 0; i < n; i++) {
-      col[(vOff + i) * 3] = p.color.r;
-      col[(vOff + i) * 3 + 1] = p.color.g;
-      col[(vOff + i) * 3 + 2] = p.color.b;
+    if (p.colors) {
+      // per-vertex colours (texture-sampled): copy straight through
+      col.set(p.colors, vOff * 3);
+    } else {
+      for (let i = 0; i < n; i++) {
+        col[(vOff + i) * 3] = p.color.r;
+        col[(vOff + i) * 3 + 1] = p.color.g;
+        col[(vOff + i) * 3 + 2] = p.color.b;
+      }
     }
     if (p.geo.index) {
       const ia = p.geo.index.array;
@@ -234,16 +244,64 @@ export function extractVanGeometry(scene, paintName, length) {
   model.updateMatrixWorld(true);
   undoVanVariantRoll(model, bakedQuat);
 
-  // merge into one vertex-coloured geometry (same conventions as the cars)
+  // merge into one vertex-coloured geometry (same conventions as the cars).
+  // Vans are white because their paint lives in a TEXTURE, not material.color:
+  // when material.map exists, draw it to a canvas once per material and
+  // sample it at each vertex's UV → per-vertex colour (sRGB → linear).
   const parts = [];
+  let canvasCtx = null;       // shared scratch canvas (one draw per texture)
+  let canvasTex = null;
   for (const mesh of model.children) {
     const geo = mesh.geometry;
     if (!geo.attributes.normal) geo.computeVertexNormals();
     const mat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
-    const color = (mat && mat.color) ? mat.color.clone() : FALLBACK.clone();
-    const lum = Math.max(color.r, color.g, color.b);
-    if (lum < 0.06) color.setScalar(0.13);
-    parts.push({ geo, color });
+    const map = mat && mat.map;
+    if (map && map.image && geo.attributes.uv) {
+      // (re)draw the texture only when it changes — typically one image
+      // shared by every part of the variant
+      if (canvasTex !== map) {
+        const img = map.image;
+        if (!canvasCtx) {
+          canvasCtx = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+        }
+        canvasCtx.canvas.width = img.width;
+        canvasCtx.canvas.height = img.height;
+        canvasCtx.drawImage(img, 0, 0);
+        canvasTex = map;
+      }
+      const n = geo.attributes.position.count;
+      const colors = new Float32Array(n * 3);
+      const uvs = geo.attributes.uv;
+      const img = canvasCtx.canvas;
+      const px = canvasCtx.getImageData(0, 0, img.width, img.height).data;
+      const lumFloor = 0.13; // same dark-part legibility floor as the cars
+      for (let i = 0; i < n; i++) {
+        const u = uvs.getX(i);
+        const v = uvs.getY(i);
+        // three.js glTF textures: v = 0 is the image's TOP row, matching
+        // canvas pixel rows — no flip needed
+        const xi = Math.min(img.width - 1, Math.max(0, Math.floor(u * img.width)));
+        const yi = Math.min(img.height - 1, Math.max(0, Math.floor(v * img.height)));
+        const o = (yi * img.width + xi) * 4;
+        // sRGB → linear (the vertex-color attribute is linear space) — the
+        // exact sRGB decode curve, matching Color.convertSRGBToLinear
+        const srgbToLinear = (c) => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+        let r = srgbToLinear(px[o] / 255);
+        let g = srgbToLinear(px[o + 1] / 255);
+        let b = srgbToLinear(px[o + 2] / 255);
+        const lum = Math.max(r, g, b);
+        if (lum < 0.06) { r = g = b = lumFloor; }
+        colors[i * 3] = r;
+        colors[i * 3 + 1] = g;
+        colors[i * 3 + 2] = b;
+      }
+      parts.push({ geo, colors });
+    } else {
+      const color = (mat && mat.color) ? mat.color.clone() : FALLBACK.clone();
+      const lum = Math.max(color.r, color.g, color.b);
+      if (lum < 0.06) color.setScalar(0.13);
+      parts.push({ geo, color });
+    }
   }
   const geo = mergeCarParts(parts);
 

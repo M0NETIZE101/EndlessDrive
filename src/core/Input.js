@@ -60,26 +60,31 @@ export class Input {
     }, { passive: true });
 
     // ---- touch camera look (one finger = orbit, two fingers = pinch zoom) ----
+    // e.targetTouches: only touches that STARTED on the canvas. e.touches
+    // counts every finger on the screen, so resting a finger on a UI
+    // button made the camera handler see "2 touches" and pinch-zoom.
     canvas?.addEventListener('touchstart', (e) => {
       if (this.uiOpen) return;
-      if (e.touches.length === 2) {
+      const t = e.targetTouches;
+      if (t.length === 2) {
         this._pinchDist = Math.hypot(
-          e.touches[0].clientX - e.touches[1].clientX,
-          e.touches[0].clientY - e.touches[1].clientY,
+          t[0].clientX - t[1].clientX,
+          t[0].clientY - t[1].clientY,
         );
       }
     }, { passive: true });
     canvas?.addEventListener('touchmove', (e) => {
       if (this.uiOpen) return;
-      if (e.touches.length === 1) {
-        this.look.dx += (e.touches[0].clientX - (this._lastTX ?? e.touches[0].clientX));
-        this.look.dy += (e.touches[0].clientY - (this._lastTY ?? e.touches[0].clientY));
-        this._lastTX = e.touches[0].clientX;
-        this._lastTY = e.touches[0].clientY;
-      } else if (e.touches.length === 2) {
+      const t = e.targetTouches;
+      if (t.length === 1) {
+        this.look.dx += (t[0].clientX - (this._lastTX ?? t[0].clientX));
+        this.look.dy += (t[0].clientY - (this._lastTY ?? t[0].clientY));
+        this._lastTX = t[0].clientX;
+        this._lastTY = t[0].clientY;
+      } else if (t.length === 2) {
         const d = Math.hypot(
-          e.touches[0].clientX - e.touches[1].clientX,
-          e.touches[0].clientY - e.touches[1].clientY,
+          t[0].clientX - t[1].clientX,
+          t[0].clientY - t[1].clientY,
         );
         if (this._pinchDist > 0) this.look.wheel += (this._pinchDist - d) * 0.05;
         this._pinchDist = d;

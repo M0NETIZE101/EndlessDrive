@@ -179,17 +179,23 @@ export class Campervan {
   place(spawn) {
     this.position.copy(spawn.position);
     this.heading = spawn.heading;
+    // re-seed road tracking + the trip odometer: the spawn object carries
+    // the centreline index (world.spawn() → index 8), so the van's road
+    // bookkeeping matches its position instead of trailing the demo drive
+    this.roadIndex = spawn.index ?? this.roadIndex;
+    this.distance = 0;
     this._resetMotion();
     this._applyTransform();
   }
 
   /** Snap back onto the tarmac in the right lane, facing down the road. */
   resetToRoad() {
-    // L7: never assume points[8] exists — fall back to the last grown point
+    // fall back to the TRACKED index (never a hardcoded point 8 — the demo
+    // drive may be kilometres down the road when this is called)
     const pts = this.world.road.points;
     const info = this.world.roadInfoAt(this.position.x, this.position.z);
     const p = info?.point
-      ?? pts[Math.min(8, pts.length - 1)]
+      ?? pts[Math.min(this.roadIndex ?? 8, pts.length - 1)]
       ?? pts[pts.length - 1];
     if (!p) return; // degenerate world (no road yet) — keep current pose
     const rx = p.dirZ, rz = -p.dirX; // right = up × forward
@@ -305,7 +311,12 @@ export class Campervan {
     let latSpeed = this.vx * cosH - this.vz * sinH;
 
     // ---- longitudinal forces (on fwdSpeed) ----
+    // off-road ceiling eases in over ~3 s instead of clamping instantly:
+    // hitting grass at 120 km/h now decelerates smoothly (the grass drag
+    // term below keeps pushing too), rather than snapping the speed in one
+    // frame — which also threw the driver forward with a huge fake pitch
     const maxSpeed = this.onRoad ? V.maxSpeedRoad : V.maxSpeedOffroad;
+    this._offroadCap = damp(this._offroadCap ?? V.maxSpeedRoad, maxSpeed, 1.6, dt);
     // road-surface awareness: gravity along the body's forward axis. The
     // ground pitch is signed nose-down (see _groundPitch below), so a climb
     // (nose up) decelerates the van and a descent lets it run away —
@@ -323,7 +334,7 @@ export class Campervan {
     // you) — the van always keeps crawling toward the tarmac
     if (!this.onRoad) dv -= Math.sign(fwdSpeed) * V.offroadDrag;
     const accel = dv; // m/s², pre-integration — drives the squat
-    fwdSpeed = clamp(fwdSpeed + accel * dt, -V.reverseSpeed, maxSpeed);
+    fwdSpeed = clamp(fwdSpeed + accel * dt, -V.reverseSpeed, this._offroadCap);
 
     // ---- lateral tire grip (slip-angle-aware, saturating) ----
     // The tire force builds linearly with the slip (slip angle × stiffness)

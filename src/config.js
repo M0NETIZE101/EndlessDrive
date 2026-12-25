@@ -139,9 +139,10 @@ export const CONFIG = {
     debug: params.get('city') === '1',
     fieldScale: 0.0011,   // sparse field frequency (≈900 m zones)
     threshold: 0.9,       // weight = smoothstep(threshold, threshold+0.05, field)
-    buildingSpacing: 20,  // metres between building slots along the road
-    buildingOffsetMin: 12, // setback from the tarmac edge (clearance, m)
-    buildingOffsetMax: 26,
+    rowFrontOffset: 13,   // building FRONT face distance from the road centreline
+    rowGapMin: 2,         // gap between buildings along a main-street row (m)
+    rowGapMax: 6,
+    rowTreeOffset: 11.3,  // boulevard tree line (between road and facades)
     lightSpacing: 32,     // metres between streetlights
     lightOffset: 6.4,     // metres from the centreline (just off the tarmac)
     lightHeight: 4.6,     // normalised streetlight pole height (m)

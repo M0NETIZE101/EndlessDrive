@@ -97,7 +97,38 @@ export class Terrain {
 
   /** Final ground height including the road bed cut. */
   heightAt(x, z) {
-    return this.world.road.bedHeight(x, z, this.baseHeight(x, z));
+    let h = this.world.road.bedHeight(x, z, this.baseHeight(x, z));
+    // town strip (City biome): where the city weight is high, flatten the
+    // ground toward the road level over a ~55 m band around the centreline
+    // — one continuous plaza instead of per-building pads
+    const cw = this.cityWeight(x, z);
+    if (cw > 0.35) {
+      const n = this.world.road.nearest(x, z, 60);
+      if (n) {
+        h += (n.roadY - 0.02 - h) * smoothstep(0.35, 0.55, cw) * smoothstep(55, 36, n.dist);
+      }
+    }
+    return h;
+  }
+
+  /**
+   * City biome weight at a position (0 = wilderness, 1 = town proper) —
+   * exactly the field biomeAt() blends palettes with, factored out so
+   * heightAt() can flatten the town strip without touching palettes
+   * (keeps ground shape and ground colour driven by one source of truth).
+   */
+  cityWeight(x, z) {
+    const CC = CONFIG.city;
+    let cw = CC.debug ? 1 : smoothstep(
+      CC.threshold, CC.threshold + 0.05,
+      fbm2(x * CC.fieldScale, z * CC.fieldScale, 2, this.world.seed + 777),
+    );
+    const cityBias = this.world.spawnCityBias;
+    if (cityBias) {
+      const d = Math.hypot(x - cityBias.x, z - cityBias.z);
+      cw = Math.max(cw, 1 - smoothstep(0, CC.spawnRadius, d));
+    }
+    return cw;
   }
 
   /**

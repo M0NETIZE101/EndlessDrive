@@ -57,6 +57,10 @@ export class RadioWheel {
       } else if (e.code === 'Escape') {
         this.close(false); // cancel — no station change
         e.preventDefault();
+        // main.js's Escape handler opens PAUSE — stop it cold, both so this
+        // same keypress can't do both jobs and so later listeners on window
+        // (added after this one) never see the event
+        e.stopImmediatePropagation();
       }
     });
   }
@@ -97,9 +101,10 @@ export class RadioWheel {
   open() {
     if (this.isOpen) return;
     this.isOpen = true;
-    // preselect the currently tuned station
+    // preselect the currently tuned station (index 0 = RADIO OFF when
+    // nothing tuned / the saved id is unknown)
     const idx = RADIO.stations.findIndex((s) => s.id === this._current);
-    this.selectedIndex = idx >= 0 ? idx : 1;
+    this.selectedIndex = idx >= 0 ? idx : 0;
     this._paint();
     this.root.classList.remove('hidden');
     this.cb.onOpenChange?.(true);

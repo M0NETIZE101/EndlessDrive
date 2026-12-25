@@ -95,7 +95,13 @@ export class RoadsideCars {
     if (this.disabled || !this.pools) return;
     const road = this.world.road;
     const s = road.s;
-    const slot = Math.floor(s / C.spacing);
+    // 80 m lag behind the growth cap: `s` is the arc length of the newest
+    // centreline point, but slots were derived straight from it — the rng
+    // then picks a point "a few ahead" inside the fresh slot, beyond what
+    // has actually grown, so early slots land in mid-air on unbuilt
+    // terrain. Deriving the slot from s − 80 keeps the planted point
+    // inside the already-grown stretch.
+    const slot = Math.floor((s - 80) / C.spacing);
     while (this._plantedSlot < slot) {
       this._plantedSlot++;
       const rng = makeRng((this._plantedSlot * 91762317) ^ this.world.seed);

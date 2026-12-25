@@ -11,6 +11,7 @@
  */
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { CONFIG } from './config.js';
 import { Engine } from './core/Engine.js';
 import { Input } from './core/Input.js';
@@ -33,17 +34,23 @@ const snowfall = new Snowfall(engine.scene);
 // ---- asset loading ----
 const manager = new THREE.LoadingManager();
 const loader = new GLTFLoader(manager);
+loader.setMeshoptDecoder(MeshoptDecoder); // city_pack.glb is meshopt-compressed
 hud.setLoadProgress(0.02, `world seed ${CONFIG.seed} — loading models…`);
 
-const [vanGltf, forestGltf, carsGltf, snowTreesGltf, buildingsGltf] = await Promise.all([
+const [vanGltf, forestGltf, carsGltf, snowTreesGltf, buildingsGltf, cityPackGltf] = await Promise.all([
   loader.loadAsync('assets/models/campervan.glb'),
   loader.loadAsync('assets/models/forest.glb'),
   loader.loadAsync('assets/models/road_with_cars_cartoon_style.glb'),
   loader.loadAsync('assets/models/snow_trees.glb'),
-  // demo city biome — optional asset: a missing file here must not break
-  // the boot, so it loads separately with its own catch
+  // demo city biome — optional assets: a missing file here must not break
+  // the boot, so each loads separately with its own catch
   loader.loadAsync('assets/models/buildings.glb').catch((e) => {
     console.warn('[city] buildings.glb failed to load — city biome disabled:', e);
+    return null;
+  }),
+  // meshopt-compressed kitbash pack (bld_A-D + tree, original scale)
+  loader.loadAsync('assets/models/city_pack.glb').catch((e) => {
+    console.warn('[city] city_pack.glb failed to load — pack buildings/trees disabled:', e);
     return null;
   }),
 ]);
@@ -54,7 +61,7 @@ hud.setLoadProgress(0.35, 'growing the forest…');
 const world = new World(CONFIG.seed, engine.scene);
 world.attachForest(forestGltf, snowTreesGltf);
 world.attachCars(carsGltf, vanGltf);
-if (buildingsGltf) world.attachCity(buildingsGltf, carsGltf);
+if (buildingsGltf) world.attachCity(buildingsGltf, carsGltf, cityPackGltf);
 
 hud.setLoadProgress(0.75, 'laying the road…');
 
@@ -63,6 +70,7 @@ const garageAssets = { vanGltf, carsGltf };
 
 const van = new Campervan(vanGltf, world, CONFIG.paint);
 engine.scene.add(van.group);
+world.van = van; // traffic reads the player as a same-lane leader
 
 const spawn = world.spawn();
 van.place(spawn);
@@ -109,7 +117,9 @@ const menu = new Menu({
     // the demo drove away from the spawn — reset to the start line in the
     // selected vehicle (garage choice, rebuilt cleanly + grounded)
     van.setVehicle(menu.settings.vehicle, garageAssets);
-    van.place(world.spawn());
+    const spawn = world.spawn();
+    van.place(spawn);
+    van.roadIndex = spawn.index; // restart road tracking at the start line
     van.resetToRoad();
     music.start(); // user gesture — unlock audio
     // restore the persisted station (OFF by default — christmas audio
@@ -122,6 +132,7 @@ const menu = new Menu({
   },
   onResume() {
     mode = 'play';
+    syncUiFlags(); // menu just closed — clear the ui-open mouse-look mute
   },
   onSettings(s) {
     applySettings(s);
@@ -151,7 +162,8 @@ const radio = new RadioWheel({
     syncUiFlags();
   },
 });
-
+// preselect the saved station on the wheel (index 0 = RADIO OFF default)
+radio._current = menu.settings.radioStation;
 // ---- garage (vehicle selector) ----
 const garage = new Garage({
   onPreview(id) {
@@ -252,7 +264,9 @@ engine.start((dt) => {
     van.update(simDt, radio.isOpen ? radioInput : input, autopilot);
   } // 'pause': frozen, world + render still run
 
-  world.update(van.position, van.roadIndex ?? 8, simDt);
+  // 'pause': dt 0 — the world (traffic, city, streaming) freezes but still
+  // renders; the van itself doesn't step at all in this mode
+  world.update(van.position, van.roadIndex ?? 8, mode === 'pause' ? 0 : simDt);
   cameraRig.update(dt, van, mode === 'play' ? input : null, uiOpen());
   engine.followFocus(van.position);
   hud.update(van, autopilot || mode === 'menu');

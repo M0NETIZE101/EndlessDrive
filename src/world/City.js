@@ -6,13 +6,17 @@
  * on along the whole road for testing). Inside a city stretch the road
  * gains:
  *
- *  - buildings extracted from assets/models/buildings.glb (one pool per
- *    building type, original textured materials kept, Collider_* nodes
- *    skipped) with a setback/clearance from the tarmac
+ *  - buildings extracted from assets/models/buildings.glb (restaurant /
+ *    shop / pizza / cafe / burger / cinema; the mall is retired) AND from
+ *    the meshopt-compressed city_pack.glb (bld_A-D + street trees, ORIGINAL
+ *    scale, per-material textures kept) — arranged as two continuous
+ *    main-street rows along the road: fronts face the road 13 m from the
+ *    centreline with 2-6 m gaps, in a fixed order, and each plot flattens
+ *    the terrain beneath it
  *  - streetlights extracted from road_with_cars_cartoon_style.glb
  *    (Cylinder_* / post_* subtrees, Stold fixture + FrontFara lens) with
  *    an emissive lamp-head glow dot per light
- *  - city street strips (the Road_63 street surface) as plazas / pads
+ *  - city street strips (the Road_63 street surface) as plazas
  *  - NPC pedestrians — simple low-poly placeholders, CITY ONLY (never
  *    planted in wilderness biomes) — that shuffle along the sidewalks
  *
@@ -28,15 +32,28 @@ const C = CONFIG.city;
 const R = CONFIG.road;
 
 // building subtree names in buildings.glb (Pizza's tables/light/board are
-// siblings of the shell node, so the pizza pool merges all four)
+// siblings of the shell node, so the pizza pool merges all four) + the
+// verified front axis in baked space (top-view analysis: restaurant/shop/
+// pizza/cafe/cinema modelled facing +X, burger facing +Z). The
+// ShoppingCenter (mall) is retired — it doesn't fit the main-street row.
 const BUILDING_DEFS = [
-  ['restaurant', ['RestaurantBuilding']],
-  ['shop', ['ShopBuilding']],
-  ['pizza', ['PizzaBuilding', 'PizzaTables', 'PizzaLight', 'PizzaBoard']],
-  ['burger', ['BurgerBuilding']],
-  ['cafe', ['CafeBuilding']],
-  ['mall', ['ShoppingCenterBuilding']],
-  ['cinema', ['Cinema']],
+  ['restaurant', ['RestaurantBuilding'], 'X'],
+  ['shop', ['ShopBuilding'], 'X'],
+  ['pizza', ['PizzaBuilding', 'PizzaTables', 'PizzaLight', 'PizzaBoard'], 'X'],
+  ['burger', ['BurgerBuilding'], 'Z'],
+  ['cafe', ['CafeBuilding'], 'X'],
+  ['cinema', ['Cinema'], 'X'],
+];
+
+// city_pack.glb root nodes — kitbash buildings kept at ORIGINAL scale (the
+// node transforms carry the real-world size; fronts verified facing +Z)
+const PACK_DEFS = ['bld_A', 'bld_B', 'bld_C', 'bld_D', 'tree'];
+
+// main-street order along the road (cyclic). Every entry is distinct, so
+// a building can never repeat twice in a row — even across the wrap.
+const ROW_ORDER = [
+  'restaurant', 'shop', 'bld_A', 'bld_B', 'bld_C', 'bld_D',
+  'pizza', 'cafe', 'burger', 'cinema',
 ];
 
 const NPC_SHIRTS = ['#c94f4f', '#4f7ec9', '#d8a13c'];
@@ -44,13 +61,16 @@ const SKIN = new THREE.Color('#e0b08c');
 const PANTS = new THREE.Color('#3a3f4a');
 
 export class City {
-  constructor(buildingsGltf, carsGltf, world) {
+  constructor(buildingsGltf, carsGltf, cityPackGltf, world) {
     this.world = world;
-    this.pools = {};       // name -> { mesh, next, cap, dirty }
+    this.pools = {};       // name -> { mesh, next, cap, dirty, width, depth }
     this.glowPools = [];   // emissive lamp-head dots (paired with lights)
     this.npcs = [];        // tracked, animated pedestrians
+    this._placed = [];     // planted row footprints — bend-overlap gate
     this._plantedUpTo = 10;
-    this._lastBuildingS = -Infinity;
+    this._rowL = { s: null, idx: 0, skips: 0 }; // left-side main-street row
+    this._rowR = { s: null, idx: 0, skips: 0 }; // right-side main-street row
+    this._lastCityS = -Infinity; // arc of the last in-city point (stretch detect)
     this._lastLightS = -Infinity;
     this._lastNpcS = -Infinity;
     this._lastStreetS = -Infinity;
@@ -60,7 +80,7 @@ export class City {
       scale: new THREE.Vector3(), zero: new THREE.Vector3(0, 0, 0),
     };
     this._ok = false;
-    this._buildPools(buildingsGltf, carsGltf);
+    this._buildPools(buildingsGltf, carsGltf, cityPackGltf);
   }
 
   // ------------------------------------------------------------ extraction
@@ -116,6 +136,134 @@ export class City {
         ? material.clone()
         : new THREE.MeshStandardMaterial({ color: 0x9aa0a6, roughness: 0.9 }),
     };
+  }
+
+  /**
+   * city_pack.glb node extraction: bake the FULL world transform (pack
+   * nodes carry their real scale, and bld_B a Blender Z-up rotation) into
+   * the vertices, keep EVERY material + texture (per-material merge runs
+   * become draw groups on one geometry), centre on X/Z, drop min Y to 0,
+   * and KEEP the original scale — no normalisation. Returns
+   * { geometry, materials, width, depth } or null.
+   */
+  _extractPackNode(scene, nodeName) {
+    const roots = [];
+    scene.updateMatrixWorld(true);
+    scene.traverse((o) => { if (o.name === nodeName) roots.push(o); });
+    if (!roots.length) {
+      console.warn(`[city] city_pack.glb has no node "${nodeName}" — skipped`);
+      return null;
+    }
+    const parts = [];
+    for (const root of roots) {
+      root.traverse((o) => {
+        if (!o.isMesh || !o.geometry?.attributes?.position) return;
+        if (/^Collider/i.test(o.name)) return;
+        // city_pack.glb uses quantized, INTERLEAVED attributes — applyMatrix4
+        // (and the plain .array merges below) need standard float buffers, so
+        // rebuild position/normal/uv via the typed getters first
+        const g = o.geometry.clone();
+        const srcPos = g.attributes.position;
+        const n = srcPos.count;
+        const fPos = new Float32Array(n * 3);
+        for (let k = 0; k < n; k++) {
+          fPos[k * 3] = srcPos.getX(k);
+          fPos[k * 3 + 1] = srcPos.getY(k);
+          fPos[k * 3 + 2] = srcPos.getZ(k);
+        }
+        g.setAttribute('position', new THREE.BufferAttribute(fPos, 3));
+        if (g.attributes.normal) {
+          const srcNrm = g.attributes.normal;
+          const fNrm = new Float32Array(n * 3);
+          for (let k = 0; k < n; k++) {
+            fNrm[k * 3] = srcNrm.getX(k);
+            fNrm[k * 3 + 1] = srcNrm.getY(k);
+            fNrm[k * 3 + 2] = srcNrm.getZ(k);
+          }
+          g.setAttribute('normal', new THREE.BufferAttribute(fNrm, 3));
+        } else {
+          g.computeVertexNormals();
+        }
+        if (g.attributes.uv) {
+          const srcUv = g.attributes.uv;
+          const fUv = new Float32Array(n * 2);
+          for (let k = 0; k < n; k++) {
+            fUv[k * 2] = srcUv.getX(k);
+            fUv[k * 2 + 1] = srcUv.getY(k);
+          }
+          g.setAttribute('uv', new THREE.BufferAttribute(fUv, 2));
+        } else {
+          return; // textured pipeline needs UVs
+        }
+        g.applyMatrix4(o.matrixWorld); // full world bake — size + orientation included
+        const m = Array.isArray(o.material) ? o.material[0] : o.material;
+        parts.push({ geo: g, material: m });
+      });
+    }
+    if (!parts.length) {
+      console.warn(`[city] "${nodeName}" has no usable textured meshes — skipped`);
+      return null;
+    }
+    // group by material so each texture survives the merge
+    const byMat = new Map();
+    for (const p of parts) {
+      if (!byMat.has(p.material)) byMat.set(p.material, []);
+      byMat.get(p.material).push(p.geo);
+    }
+    let vCount = 0, iCount = 0;
+    for (const geos of byMat.values()) {
+      for (const g of geos) {
+        vCount += g.attributes.position.count;
+        iCount += g.index ? g.index.count : g.attributes.position.count;
+      }
+    }
+    const pos = new Float32Array(vCount * 3);
+    const nrm = new Float32Array(vCount * 3);
+    const uv = new Float32Array(vCount * 2);
+    const idx = new Uint32Array(iCount);
+    const materials = [];
+    const groups = [];
+    let vOff = 0, iOff = 0;
+    for (const [mat, geos] of byMat) {
+      const gStart = iOff;
+      for (const g of geos) {
+        const n = g.attributes.position.count;
+        pos.set(g.attributes.position.array, vOff * 3);
+        nrm.set(g.attributes.normal.array, vOff * 3);
+        uv.set(g.attributes.uv.array, vOff * 2);
+        if (g.index) {
+          const ia = g.index.array;
+          for (let i = 0; i < ia.length; i++) idx[iOff + i] = ia[i] + vOff;
+          iOff += ia.length;
+        } else {
+          for (let i = 0; i < n; i++) idx[iOff + i] = vOff + i;
+          iOff += n;
+        }
+        vOff += n;
+        g.dispose();
+      }
+      groups.push([gStart, iOff - gStart, materials.length]);
+      materials.push(
+        mat
+          ? mat.clone()
+          : new THREE.MeshStandardMaterial({ color: 0x9aa0a6, roughness: 0.9 }),
+      );
+    }
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geometry.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
+    geometry.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    geometry.setIndex(new THREE.BufferAttribute(idx, 1));
+    for (const [start, count, mi] of groups) geometry.addGroup(start, count, mi);
+    // centre on X/Z, ground at min Y = 0 — original scale untouched
+    geometry.computeBoundingBox();
+    const bb = geometry.boundingBox;
+    geometry.translate(
+      -(bb.min.x + bb.max.x) / 2, -bb.min.y, -(bb.min.z + bb.max.z) / 2,
+    );
+    geometry.computeBoundingBox();
+    const size = geometry.boundingBox.getSize(new THREE.Vector3());
+    return { geometry, materials, width: size.x, depth: size.z };
   }
 
   /** Merge buffers keeping position/normal/uv (indexed or not). */
@@ -343,19 +491,39 @@ export class City {
 
   // ------------------------------------------------------------ pools
 
-  _buildPools(buildingsGltf, carsGltf) {
+  _buildPools(buildingsGltf, carsGltf, cityPackGltf) {
     let built = 0;
+    const BUILDING_CAP = 24; // row slots per type — ring-evicts far behind
 
     // ---- buildings (textured, one pool per type) ----
     if (buildingsGltf?.scene) {
-      for (const [name, nodeNames] of BUILDING_DEFS) {
+      for (const [name, nodeNames, frontAxis] of BUILDING_DEFS) {
         const ext = this._extractTextured(buildingsGltf.scene, nodeNames);
         if (!ext) continue;
-        this._makePool(name, ext.geometry, ext.material, 6, false);
+        const sz = ext.geometry.boundingBox.getSize(new THREE.Vector3());
+        // width = facade length (along the front), depth = front-to-back —
+        // for +X-front models the facade runs along Z
+        const width = frontAxis === 'X' ? sz.z : sz.x;
+        const depth = frontAxis === 'X' ? sz.x : sz.z;
+        this._makePool(name, ext.geometry, ext.material, BUILDING_CAP, false, width, depth, frontAxis);
         built++;
       }
     } else {
       console.warn('[city] no buildings asset — city buildings disabled');
+    }
+
+    // ---- city_pack kitbash buildings + street trees (original scale) ----
+    if (cityPackGltf?.scene) {
+      for (const nodeName of PACK_DEFS) {
+        const ext = this._extractPackNode(cityPackGltf.scene, nodeName);
+        if (!ext) continue;
+        const isTree = nodeName === 'tree';
+        this._makePool(nodeName, ext.geometry, ext.materials, isTree ? 48 : BUILDING_CAP,
+          false, ext.width, ext.depth, 'Z');
+        built++;
+      }
+    } else {
+      console.warn('[city] no city_pack asset — pack buildings/street trees disabled');
     }
 
     // ---- streetlights + street strips (from the traffic GLB) ----
@@ -425,7 +593,7 @@ export class City {
     }
   }
 
-  _makePool(name, geo, material, cap, dynamic) {
+  _makePool(name, geo, material, cap, dynamic, width = 0, depth = 0, frontAxis = 'Z') {
     const mesh = new THREE.InstancedMesh(geo, material, cap);
     mesh.count = cap;
     mesh.castShadow = true;
@@ -436,7 +604,9 @@ export class City {
     const z = new THREE.Matrix4().makeScale(0, 0, 0);
     for (let i = 0; i < cap; i++) mesh.setMatrixAt(i, z);
     mesh.instanceMatrix.needsUpdate = true;
-    this.pools[name] = { mesh, next: 0, cap, dirty: false };
+    // width/depth = the footprint the row layout spaces buildings with;
+    // frontAxis = the baked-space direction the front facade faces
+    this.pools[name] = { mesh, next: 0, cap, dirty: false, width, depth, frontAxis };
   }
 
   attach(scene) {
@@ -451,12 +621,15 @@ export class City {
    */
   reset() {
     this._plantedUpTo = 10;
-    this._lastBuildingS = -Infinity;
+    this._rowL = { s: null, idx: 0, skips: 0 };
+    this._rowR = { s: null, idx: 0, skips: 0 };
+    this._lastCityS = -Infinity;
     this._lastLightS = -Infinity;
     this._lastNpcS = -Infinity;
     this._lastStreetS = -Infinity;
     this._lightSide = 1;
     this.npcs.length = 0;
+    this._placed.length = 0; // footprints of planted rows — replant starts clean
     const z = new THREE.Matrix4().makeScale(0, 0, 0);
     for (const p of Object.values(this.pools)) {
       for (let i = 0; i < p.cap; i++) p.mesh.setMatrixAt(i, z);
@@ -494,6 +667,11 @@ export class City {
     const points = road.points;
     const upto = points.length - 6;
     const playerS = road.sAt(Math.min(playerIndex ?? 8, points.length - 1));
+    // prune planted footprints well behind the player — keeps the SAT gate
+    // short, and boxes from a previous town never block the current one
+    if (this._placed.length && this._placed[0].s < playerS - 260) {
+      this._placed = this._placed.filter((b) => b.s >= playerS - 260);
+    }
     let i = Math.max(this._plantedUpTo, 10);
     if (upto > i) {
       let inCity = false;
@@ -504,11 +682,15 @@ export class City {
         inCity = cw > 0.5;
         if (!inCity) { i++; continue; }
 
-        // ---- buildings (deterministic per slot) ----
-        if (s - this._lastBuildingS >= C.buildingSpacing) {
-          this._lastBuildingS = s;
-          this._plantBuilding(p, s);
+        // ---- main-street building rows ----
+        if (s - this._lastCityS > 120) {
+          // a new town stretch (or the very first) — restart both rows a
+          // little way in so nothing plants at the town boundary
+          this._rowL = { s: s + 16, idx: 0, skips: 0 };
+          this._rowR = { s: s + 16, idx: 0, skips: 0 };
         }
+        this._lastCityS = s;
+        this._updateRows(s);
         // ---- streetlights ----
         if (s - this._lastLightS >= C.lightSpacing) {
           this._lastLightS = s;
@@ -533,30 +715,136 @@ export class City {
     this._flush();
   }
 
-  _plantBuilding(p, s) {
-    const rng = makeRng((Math.floor(s) * 2654435761) ^ this.world.seed);
-    const names = Object.keys(this.pools).filter((k) => !k.startsWith('light') && !k.startsWith('npc') && k !== 'street');
-    if (!names.length) return;
-    const name = names[Math.floor(rng() * names.length)];
-    const side = rng() < 0.5 ? -1 : 1;
-    const off = R.halfWidth + C.buildingOffsetMin + rng() * (C.buildingOffsetMax - C.buildingOffsetMin);
-    const yaw = Math.atan2(p.dirX, p.dirZ) + (rng() - 0.5) * 0.15;
-    const bx = p.x + p.dirZ * off * side;
-    const bz = p.z - p.dirX * off * side;
-    // flat-ground check (buildings on slopes look broken — skip those slots)
-    const fx = Math.sin(yaw), fz = Math.cos(yaw);
-    const rx = -fz, rz = fx;
-    const hC = this.world.heightAt(bx, bz);
-    const corners = [
-      this.world.heightAt(bx + fx * 5, bz + fz * 5),
-      this.world.heightAt(bx - fx * 5, bz - fz * 5),
-      this.world.heightAt(bx + rx * 4, bz + rz * 4),
-      this.world.heightAt(bx - rx * 4, bz - rz * 4),
+  // ------------------------------------------------------------ main street
+
+  /**
+   * Both road sides grow a continuous row of buildings: fronts face the
+   * road 13 m from the centreline (CONFIG.city.rowFrontOffset), separated
+   * by 2-6 m gaps, sized by each building's REAL footprint. The sequence
+   * follows ROW_ORDER (restaurant, shop → bld_A-D → pizza, cafe, burger →
+   * cinema) — all distinct, so nothing repeats twice in a row.
+   */
+  _updateRows(s) {
+    this._advanceRow(this._rowL, -1, s);
+    this._advanceRow(this._rowR, 1, s);
+  }
+
+  _advanceRow(row, side, s) {
+    const road = this.world.road;
+    while (row.s <= s) {
+      // interpolate the centreline at the cursor's arc (the row is anchored
+      // to arc length, not to update() points, so spacing stays exact)
+      const idxF = row.s / R.step;
+      const i0 = Math.floor(idxF);
+      if (i0 + 1 > road.points.length - 1) break; // not grown yet — resume later
+      const i1 = i0 + 1;
+      const t = idxF - i0;
+      const p0 = road.points[i0], p1 = road.points[i1];
+      const px = p0.x + (p1.x - p0.x) * t;
+      const pz = p0.z + (p1.z - p0.z) * t;
+      let dx = p0.dirX + (p1.dirX - p0.dirX) * t;
+      let dz = p0.dirZ + (p1.dirZ - p0.dirZ) * t;
+      const len = Math.hypot(dx, dz) || 1;
+      dx /= len; dz /= len;
+
+      const name = ROW_ORDER[row.idx];
+      const pool = this.pools[name];
+      if (!pool) {
+        // missing asset — skip the type, keep the order intact
+        row.idx = (row.idx + 1) % ROW_ORDER.length;
+        row.s += 14 + C.rowGapMin;
+        continue;
+      }
+      const rng = makeRng((Math.floor(row.s * 7) * 2654435761) ^ this.world.seed);
+      const gap = C.rowGapMin + rng() * (C.rowGapMax - C.rowGapMin);
+      const width = pool.width || 12, depth = pool.depth || 8;
+
+      // centre the footprint so its FRONT sits rowFrontOffset from the
+      // centreline; the front axis is per-pool (city_pack +Z — verified —
+      // buildings.glb mostly +X) and turns toward the road centre
+      const off = C.rowFrontOffset + depth / 2;
+      const bx = px + dz * off * side;
+      const bz = pz - dx * off * side;
+      const ux = px - bx, uz = pz - bz; // building → road
+      const yaw = pool.frontAxis === 'X'
+        ? Math.atan2(-uz, ux) // +X front: (cos yaw, −sin yaw) = (ux, uz)
+        : Math.atan2(ux, uz); // +Z front: (sin yaw, cos yaw) = (ux, uz)
+
+      // overlap gate: on tight bends the arc cursor can wrap around the
+      // curve and land a footprint on an already-placed building — SAT
+      // test the rotated rectangle against every planted row footprint
+      // before this slot claims anything
+      const cy = Math.cos(yaw), sy = Math.sin(yaw);
+      const box = {
+        x: bx, z: bz, s: row.s,
+        a1x: cy, a1z: -sy, e1: width / 2, // facade axis (building-local +X)
+        a2x: sy, a2z: cy, e2: depth / 2,  // front-to-back axis (local +Z)
+      };
+      if (this._placed.some((p) => this._boxesOverlap(p, box))) {
+        row.s += gap;
+        if (++row.skips >= 4) { row.skips = 0; row.idx = (row.idx + 1) % ROW_ORDER.length; }
+        continue;
+      }
+
+      // ground level on the flattened town strip — Terrain.heightAt blends
+      // the ground to road level wherever the city weight is high, so the
+      // shoulder just off the tarmac is the plaza the row sits on
+      const shX = px + dz * (R.halfWidth + 2) * side;
+      const shZ = pz - dx * (R.halfWidth + 2) * side;
+      const y = this.world.heightAt(shX, shZ);
+      // steep ground can't host a town block — retry the slot further on
+      const hw2 = width / 2 + 1.5, hd2 = depth / 2 + 1.5;
+      const hs = [
+        this.world.heightAt(bx + dx * hw2 + dz * hd2, bz + dz * hw2 - dx * hd2),
+        this.world.heightAt(bx - dx * hw2 + dz * hd2, bz - dz * hw2 - dx * hd2),
+        this.world.heightAt(bx + dx * hw2 - dz * hd2, bz + dz * hw2 + dx * hd2),
+        this.world.heightAt(bx - dx * hw2 - dz * hd2, bz - dz * hw2 + dx * hd2),
+      ];
+      if (!isFinite(y) || !hs.every(isFinite) ||
+          Math.max(...hs.map((h) => Math.abs(h - y))) > 4) {
+        row.s += gap;
+        if (++row.skips >= 4) { row.skips = 0; row.idx = (row.idx + 1) % ROW_ORDER.length; }
+        continue;
+      }
+      row.skips = 0;
+
+      this._place(name, bx, y, bz, yaw, 1); // original scale — no jitter
+      this._placed.push(box);
+
+      // boulevard tree in front of some facades (between road and row)
+      if (this.pools.tree && rng() < 0.55) {
+        const ja = (rng() - 0.5) * width * 0.6;
+        const tx = px + dx * ja + dz * C.rowTreeOffset * side;
+        const tz = pz + dz * ja - dx * C.rowTreeOffset * side;
+        const ty = this.world.heightAt(tx, tz); // on the flattened town strip
+        if (isFinite(ty)) this._place('tree', tx, ty, tz, Math.atan2(dx, dz), 1);
+      }
+
+      row.idx = (row.idx + 1) % ROW_ORDER.length;
+      row.s += width + gap;
+    }
+  }
+
+  /**
+   * SAT overlap test between two rotated footprints (centre + two local
+   * half-axes with extents). Boxes in `this._placed` carry `s` (the row
+   * cursor when planted) — update() prunes entries from towns far behind.
+   */
+  _boxesOverlap(p, b) {
+    const dx = b.x - p.x, dz = b.z - p.z;
+    const axes = [
+      [p.a1x, p.a1z], [p.a2x, p.a2z],
+      [b.a1x, b.a1z], [b.a2x, b.a2z],
     ];
-    if (!corners.every(isFinite) || !isFinite(hC)) return;
-    if (Math.max(...corners.map((h) => Math.abs(h - hC))) > 2.2) return;
-    const sc = 0.85 + rng() * 0.45;
-    this._place(name, bx, hC - 0.35, bz, yaw + (side < 0 ? Math.PI : 0), sc);
+    for (const [ax, az] of axes) {
+      const dist = Math.abs(dx * ax + dz * az);
+      const projP = p.e1 * Math.abs(p.a1x * ax + p.a1z * az)
+                  + p.e2 * Math.abs(p.a2x * ax + p.a2z * az);
+      const projB = b.e1 * Math.abs(b.a1x * ax + b.a1z * az)
+                  + b.e2 * Math.abs(b.a2x * ax + b.a2z * az);
+      if (dist > projP + projB) return false; // separating axis found
+    }
+    return true;
   }
 
   _plantLight(p, s) {

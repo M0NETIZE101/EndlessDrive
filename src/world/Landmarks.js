@@ -69,6 +69,7 @@ export class Landmarks {
     this.world = world;
     this._plantedUpTo = 12; // skip the spawn straight
     this._lastBoulderSlot = -1; // roll boulders once per 100 m slot
+    this._bendRunEnd = -1; // last index of the planted bend run (anti-dupe)
     this.railRuns = new Map(); // runStartIndex -> { mesh, arc } — continuous ribbons
     this.pools = {};
     this._scratch = {
@@ -329,7 +330,13 @@ export class Landmarks {
       }
 
       // ---- bend runs: chevrons + guardrails on the outside ----
-      if (Math.abs(curv) > L.chevronCurvature) {
+      // plant each run exactly once, at its FIRST point (i > _bendRunEnd).
+      // Mid-run points — including resumes after the growth window advances
+      // past a run scanned to its end — fall through to i++, so every point
+      // still gets its km-marker/boulder checks. The old `i = end + 1` jump
+      // skipped markers inside the run and re-scanned the run start on the
+      // next update, duplicating chevrons.
+      if (Math.abs(curv) > L.chevronCurvature && i > this._bendRunEnd) {
         // scan to the end of this run
         let end = i;
         let maxAbs = Math.abs(curv);
@@ -338,6 +345,7 @@ export class Landmarks {
           end++;
           maxAbs = Math.max(maxAbs, Math.abs(points[end].curv ?? 0));
         }
+        this._bendRunEnd = end; // where the planted run ends
         const side = curv > 0 ? -1 : 1; // outside of the bend
         const yaw = Math.atan2(p.dirX, p.dirZ);
         const runLen = (end - i + 1) * R.step;
@@ -358,9 +366,6 @@ export class Landmarks {
           // face the oncoming driver: plate normal points back along the road
           this._place('chevron', bx, cp.y, bz, Math.atan2(cp.dirX, cp.dirZ), 1, 1, 1);
         }
-
-        i = end + 1;
-        continue;
       }
 
       i++;

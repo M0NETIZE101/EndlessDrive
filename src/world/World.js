@@ -43,9 +43,13 @@ export class World {
     this.traffic.attach(this.scene);
   }
 
-  /** Demo city biome (buildings.glb + streetlights/NPCs). Optional asset. */
-  attachCity(buildingsGltf, carsGltf) {
-    this.city = new City(buildingsGltf, carsGltf, this);
+  /**
+   * Demo city biome (buildings.glb + optional city_pack.glb kitbash
+   * buildings + streetlights/NPCs). Assets are optional; City logs and
+   * degrades per-missing-piece.
+   */
+  attachCity(buildingsGltf, carsGltf, cityPackGltf) {
+    this.city = new City(buildingsGltf, carsGltf, cityPackGltf, this);
     this.city.attach(this.scene);
   }
 
@@ -77,7 +81,7 @@ export class World {
       this.spawnCityBias = { x: s.position.x, z: s.position.z };
       this.spawnBiomeBias = undefined;
       this.terrain.invalidateRadius(s.position.x, s.position.z, CONFIG.city.spawnRadius);
-      if (changed) this.city?.reset();
+      if (changed) { this.city?.reset(); this.forest?.reset(); }
       return;
     }
     this.spawnCityBias = undefined;
@@ -85,7 +89,7 @@ export class World {
     const s = this.spawn();
     this.spawnBiomeBias = { x: s.position.x, z: s.position.z, name };
     this.terrain.invalidateRadius(s.position.x, s.position.z, CONFIG.biomes.spawnBiomeRadius);
-    if (changed) this.city?.reset();
+    if (changed) { this.city?.reset(); this.forest?.reset(); }
   }
 
   heightAt(x, z) {
