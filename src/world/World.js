@@ -72,16 +72,17 @@ export class World {
    * near the spawn (fading out over CONFIG.city.spawnRadius).
    */
   setSpawnBiome(name) {
-    // only a real biome change restarts the city planting — re-applying the
-    // same choice must not wipe the already-planted streets
-    const changed = name !== this._spawnBiomeName;
+    // only a real biome change does anything — re-applying the same choice
+    // must not re-invalidate chunks or wipe the already-planted streets
+    if (name === this._spawnBiomeName) return;
     this._spawnBiomeName = name;
     if (name === 'city') {
       const s = this.spawn();
       this.spawnCityBias = { x: s.position.x, z: s.position.z };
       this.spawnBiomeBias = undefined;
       this.terrain.invalidateRadius(s.position.x, s.position.z, CONFIG.city.spawnRadius);
-      if (changed) { this.city?.reset(); this.forest?.reset(); }
+      this.city?.reset();
+      this.forest?.reset();
       return;
     }
     this.spawnCityBias = undefined;
@@ -89,7 +90,8 @@ export class World {
     const s = this.spawn();
     this.spawnBiomeBias = { x: s.position.x, z: s.position.z, name };
     this.terrain.invalidateRadius(s.position.x, s.position.z, CONFIG.biomes.spawnBiomeRadius);
-    if (changed) { this.city?.reset(); this.forest?.reset(); }
+    this.city?.reset();
+    this.forest?.reset();
   }
 
   heightAt(x, z) {

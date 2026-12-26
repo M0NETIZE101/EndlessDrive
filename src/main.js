@@ -84,6 +84,9 @@ let mode = 'menu';
 let autopilot = false;
 let paused = false;
 const fpsAcc = { frames: 0, t: 0, done: false };
+// last graphics values actually pushed to the engine — applySettings skips
+// redundant engine calls when the menu re-applies unchanged settings
+const appliedGfx = { graphics: null, shadows: null };
 
 // overlay state — any open overlay mutes mouse-look + releases pointer lock
 const uiState = { garage: false, radio: false };
@@ -96,12 +99,18 @@ function syncUiFlags() {
 }
 
 function applySettings(s) {
-  if (s.graphics !== 'auto') {
-    // AUTO keeps the last resolved choice; explicit levels re-apply now
-    fpsAcc.done = false;
-    engine.setQuality(s.graphics);
+  if (s.graphics !== appliedGfx.graphics) {
+    appliedGfx.graphics = s.graphics;
+    if (s.graphics !== 'auto') {
+      // AUTO keeps the last resolved choice; explicit levels re-apply now
+      fpsAcc.done = false;
+      engine.setQuality(s.graphics);
+    }
   }
-  engine.setShadows(s.shadows);
+  if (s.shadows !== appliedGfx.shadows) {
+    appliedGfx.shadows = s.shadows;
+    engine.setShadows(s.shadows);
+  }
   music.setVolume(s.volume / 100);
   // traffic toggle — despawns/respawns cleanly (pools stay allocated)
   world.traffic?.setEnabled(!!s.traffic);

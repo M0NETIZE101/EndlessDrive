@@ -295,7 +295,7 @@ export class Road {
    * open overlook). Sampled from the nearest centreline point's regime so
    * high passes genuinely open up the view.
    */
-  opennessAt(x, z, maxDist = 120) {
+  opennessAt(x, z, maxDist = 96) {
     const n = this.nearest(x, z, maxDist);
     if (!n) return 0;
     const p = this.points[n.index];

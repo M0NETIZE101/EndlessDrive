@@ -552,6 +552,7 @@ export class City {
           );
           glow.count = GLOW_CAP;
           glow.frustumCulled = false;
+          glow.visible = false; // invisible until the first lamp arms its dots
           const zeroM = new THREE.Matrix4().makeScale(0, 0, 0);
           for (let gi = 0; gi < GLOW_CAP; gi++) glow.setMatrixAt(gi, zeroM);
           glow.instanceMatrix.needsUpdate = true;
@@ -600,7 +601,9 @@ export class City {
     mesh.receiveShadow = true;
     mesh.frustumCulled = false;
     if (dynamic) mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    // start hidden: zero-scale every slot until planted
+    // start fully hidden: zero-scale every slot until planted, and keep the
+    // whole mesh invisible until _place claims the first instance
+    mesh.visible = false;
     const z = new THREE.Matrix4().makeScale(0, 0, 0);
     for (let i = 0; i < cap; i++) mesh.setMatrixAt(i, z);
     mesh.instanceMatrix.needsUpdate = true;
@@ -634,12 +637,14 @@ export class City {
     for (const p of Object.values(this.pools)) {
       for (let i = 0; i < p.cap; i++) p.mesh.setMatrixAt(i, z);
       p.mesh.instanceMatrix.needsUpdate = true;
+      p.mesh.visible = false; // replant shows it again on the first _place
       p.next = 0;
       p.dirty = false;
     }
     for (const g of this.glowPools) {
       for (let i = 0; i < g.cap; i++) g.mesh.setMatrixAt(i, z);
       g.mesh.instanceMatrix.needsUpdate = true;
+      g.mesh.visible = false;
       g.next = 0;
       g.dirty = false;
     }
@@ -654,6 +659,7 @@ export class City {
     sc.scale.set(s, s, s);
     sc.m.compose(sc.pos, sc.q, sc.scale);
     p.mesh.setMatrixAt(p.next, sc.m);
+    p.mesh.visible = true; // first placement unhides the whole pool
     p.next = (p.next + 1) % p.cap;
     p.dirty = true;
     return p; // caller can use the claimed slot (for paired glow dots)
@@ -777,8 +783,8 @@ export class City {
       const cy = Math.cos(yaw), sy = Math.sin(yaw);
       const box = {
         x: bx, z: bz, s: row.s,
-        a1x: cy, a1z: -sy, e1: width / 2, // facade axis (building-local +X)
-        a2x: sy, a2z: cy, e2: depth / 2,  // front-to-back axis (local +Z)
+        a1x: cy, a1z: -sy, e1: (pool.frontAxis === 'X' ? depth : width) / 2, // facade axis (building-local +X)
+        a2x: sy, a2z: cy, e2: (pool.frontAxis === 'X' ? width : depth) / 2,  // front-to-back axis (local +Z)
       };
       if (this._placed.some((p) => this._boxesOverlap(p, box))) {
         row.s += gap;
@@ -869,6 +875,7 @@ export class City {
     const slot = (pool.next - 1 + pool.cap) % pool.cap;
     const glow = this.glowPools.find((g) => g.paired === name);
     if (glow) {
+      glow.mesh.visible = true; // dots exist — stop hiding the pool
       const sc = this._scratch;
       const c = Math.cos(yaw), sn = Math.sin(yaw);
       const glowSlotBase = slot * 2;
