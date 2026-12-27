@@ -11,6 +11,7 @@ import { Landmarks } from './Landmarks.js';
 import { RoadsideCars } from './RoadsideCars.js';
 import { Traffic } from './Traffic.js';
 import { City } from './City.js';
+import { DestinationCity } from './DestinationCity.js';
 
 export class World {
   constructor(seed, scene) {
@@ -51,6 +52,18 @@ export class World {
   attachCity(buildingsGltf, carsGltf, cityPackGltf) {
     this.city = new City(buildingsGltf, carsGltf, cityPackGltf, this);
     this.city.attach(this.scene);
+  }
+
+  /**
+   * Fixed-layout destination city (exit road + street grid off the
+   * highway). Built AFTER attachCity so it can reuse City's extracted
+   * building prototypes; the anchor scan grows the road past the scan
+   * range, so the highway exists that far before the first drive.
+   */
+  attachDestination() {
+    this.destination = new DestinationCity(this);
+    if (this.destination.build()) this.destination.attach(this.scene);
+    else this.destination = null;
   }
 
   /**
@@ -100,6 +113,12 @@ export class World {
 
   /** Road context for a position (used by vehicle + autopilot). */
   roadInfoAt(x, z) {
+    // destination zone FIRST: the highway can still be the nearest
+    // "road" inside the town (the exit is only ~240 m off it), which
+    // would wrongly count the streets as off-road
+    if (this.destination?.contains(x, z)) {
+      return this.destination.surfaceInfoAt(x, z);
+    }
     return this.road.nearest(x, z, 120);
   }
 

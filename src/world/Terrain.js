@@ -108,6 +108,10 @@ export class Terrain {
         h += (n.roadY - 0.02 - h) * smoothstep(0.35, 0.55, cw) * smoothstep(55, 36, n.dist);
       }
     }
+    // destination city: one flat building area + exit corridor, blended
+    // into the natural ground (weights + targets from DestinationCity)
+    const df = this.world.destination?.flattenAt(x, z);
+    if (df) h += (df.y - h) * df.w;
     return h;
   }
 

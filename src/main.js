@@ -62,6 +62,7 @@ const world = new World(CONFIG.seed, engine.scene);
 world.attachForest(forestGltf, snowTreesGltf);
 world.attachCars(carsGltf, vanGltf);
 if (buildingsGltf) world.attachCity(buildingsGltf, carsGltf, cityPackGltf);
+world.attachDestination(); // fixed-layout destination city (exit + street grid)
 
 hud.setLoadProgress(0.75, 'laying the road…');
 
@@ -126,10 +127,21 @@ const menu = new Menu({
     // the demo drove away from the spawn — reset to the start line in the
     // selected vehicle (garage choice, rebuilt cleanly + grounded)
     van.setVehicle(menu.settings.vehicle, garageAssets);
-    const spawn = world.spawn();
-    van.place(spawn);
-    van.roadIndex = spawn.index; // restart road tracking at the start line
-    van.resetToRoad();
+    if (menu.settings.startAt === 'city' && world.destination?.built) {
+      // start at the destination city's exit junction. The road is already
+      // generated past the anchor (attachDestination grew it), so place +
+      // track from there — resetToRoad() would snap back onto the HIGHWAY,
+      // which is wrong at a city start, so it is skipped here
+      const st = world.destination.entranceState();
+      van.place(st);
+      van.roadIndex = st.index; // road bookkeeping anchored at the junction
+      world.update(van.position, van.roadIndex, 1 / 60); // pre-bake the zone
+    } else {
+      const spawn = world.spawn();
+      van.place(spawn);
+      van.roadIndex = spawn.index; // restart road tracking at the start line
+      van.resetToRoad();
+    }
     music.start(); // user gesture — unlock audio
     // restore the persisted station (OFF by default — christmas audio
     // plays ONLY when Winter FM is selected on the radio wheel)
@@ -203,6 +215,18 @@ menu.open('main');
 
 document.addEventListener('visibilitychange', () => { paused = document.hidden; });
 
+// reset to road: inside the destination city the highway snap makes no
+// sense — go to the city entrance instead and drop autopilot (it steers
+// back toward the highway centreline). Outside the zone: unchanged.
+function resetVanToRoad() {
+  if (world.destination?.contains(van.position.x, van.position.z)) {
+    van.place(world.destination.entranceState());
+    autopilot = false;
+    return;
+  }
+  van.resetToRoad();
+}
+
 // ---- touch quick buttons (same actions as their keyboard shortcuts) ----
 const bindQuick = (id, fn) => {
   const el = document.getElementById(id);
@@ -212,7 +236,7 @@ const bindQuick = (id, fn) => {
 bindQuick('t-ap', () => { autopilot = !autopilot; if (autopilot) van.engageAutopilot(); });
 bindQuick('t-cam', () => cameraRig.toggle());
 bindQuick('t-radio', () => { if (mode === 'play') (radio.isOpen ? radio.confirm() : radio.open()); });
-bindQuick('t-reset', () => van.resetToRoad());
+bindQuick('t-reset', () => resetVanToRoad());
 bindQuick('t-menu', () => {
   if (uiState.radio) { radio.close(false); return; }
   if (mode === 'play') { mode = 'pause'; menu.open('pause'); }
@@ -235,7 +259,7 @@ addEventListener('keydown', (e) => {
   }
   if ((e.code === 'KeyR' && e.shiftKey) || e.code === 'Backspace') {
     e.preventDefault();
-    van.resetToRoad();
+    resetVanToRoad();
     return;
   }
   if (e.code === 'KeyT') { autopilot = !autopilot; if (autopilot) van.engageAutopilot(); }
@@ -270,6 +294,13 @@ engine.start((dt) => {
     // demo drive behind the menu = the menu's "background art"
     van.update(simDt, demoInput, true);
   } else if (mode === 'play') {
+    // autopilot only knows the highway: drop it once the van is inside the
+    // destination zone AND off the tarmac — the driver takes over there
+    if (autopilot
+        && world.destination?.contains(van.position.x, van.position.z)
+        && (world.road.nearest(van.position.x, van.position.z, 20)?.dist ?? 99) > 8) {
+      autopilot = false;
+    }
     van.update(simDt, radio.isOpen ? radioInput : input, autopilot);
   } // 'pause': frozen, world + render still run
 

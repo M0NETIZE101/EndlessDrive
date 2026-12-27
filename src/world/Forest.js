@@ -410,6 +410,9 @@ export class Forest {
       const x = (cx + rng()) * size;
       const z = (cz + rng()) * size;
 
+      // destination city: the fixed town site + exit corridor stay clear
+      if (this.world.destination?.contains(x, z, 8)) continue;
+
       // biome noise: dense forest patches vs open meadows
       const biome = fbm2(x * F.clumpScale, z * F.clumpScale, 2, this.world.seed + 300);
       if (biome < F.clumpThreshold) continue;

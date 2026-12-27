@@ -63,6 +63,9 @@ const PANTS = new THREE.Color('#3a3f4a');
 export class City {
   constructor(buildingsGltf, carsGltf, cityPackGltf, world) {
     this.world = world;
+    this._buildingsScene = buildingsGltf?.scene ?? null; // extractProto source
+    this._packScene = cityPackGltf?.scene ?? null;       // extractProto source
+    this._protos = new Map();  // extractProto cache — destination city reuses
     this.pools = {};       // name -> { mesh, next, cap, dirty, width, depth }
     this.glowPools = [];   // emissive lamp-head dots (paired with lights)
     this.npcs = [];        // tracked, animated pedestrians
@@ -490,6 +493,36 @@ export class City {
   }
 
   // ------------------------------------------------------------ pools
+
+  /**
+   * Extract + cache one building prototype by pool name — buildings.glb
+   * shops or city_pack kitbash blocks (not 'tree'). The destination city
+   * plants fixed rows from the same models. Returns
+   * { geometry, material?, materials?, width, depth, frontAxis } or null.
+   */
+  extractProto(name) {
+    if (this._protos.has(name)) return this._protos.get(name);
+    let proto = null;
+    const def = BUILDING_DEFS.find((d) => d[0] === name);
+    if (def && this._buildingsScene) {
+      const ext = this._extractTextured(this._buildingsScene, def[1]);
+      if (ext) {
+        const sz = ext.geometry.boundingBox.getSize(new THREE.Vector3());
+        // width = facade length (along the front), depth = front-to-back —
+        // same convention as _buildPools
+        const width = def[2] === 'X' ? sz.z : sz.x;
+        const depth = def[2] === 'X' ? sz.x : sz.z;
+        proto = { geometry: ext.geometry, material: ext.material, width, depth, frontAxis: def[2] };
+      }
+    } else if (name !== 'tree' && PACK_DEFS.includes(name) && this._packScene) {
+      const ext = this._extractPackNode(this._packScene, name);
+      if (ext) {
+        proto = { geometry: ext.geometry, materials: ext.materials, width: ext.width, depth: ext.depth, frontAxis: 'Z' };
+      }
+    }
+    this._protos.set(name, proto);
+    return proto;
+  }
 
   _buildPools(buildingsGltf, carsGltf, cityPackGltf) {
     let built = 0;
@@ -985,6 +1018,7 @@ export class City {
       sc.q.setFromEuler(new THREE.Euler(0, n.yaw, Math.sin(now * 5 + n.phase) * 0.06, 'YXZ'));
       sc.m.compose(sc.pos, sc.q, sc.scale.set(1, 1, 1));
       pool.mesh.setMatrixAt(n.slot, sc.m);
+      pool.mesh.visible = true;
       pool.dirty = true;
     }
   }

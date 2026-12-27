@@ -262,7 +262,7 @@ export class Campervan {
     }
     // smooth the driver's steering command itself so keyboard/touch taps
     // never jerk the wheel
-    this._steerInput = damp(this._steerInput, steerCmd, 12, dt);
+    this._steerInput = damp(this._steerInput, steerCmd, autopilot ? 12 : 6, dt);
     steerCmd = this._steerInput;
 
     // ---- steering & angular inertia ----
@@ -297,7 +297,7 @@ export class Campervan {
       * (1 + V.yawRateBoost * speedFade)
       * turnIn * (0.55 + 0.45 * satF) * rearLoose;
     // sanity clamp on the target itself (steep lock at speed)
-    const maxYaw = Math.min(2.0, 12 / Math.max(Math.abs(this.speed), 1) + 0.3);
+    const maxYaw = Math.min(1.0, 5.5 / Math.max(Math.abs(this.speed), 1));
     const yawResponse = this.onRoad ? V.yawResponse : V.yawResponseOffroad;
     this.angVel = damp(this.angVel, clamp(yawTarget, -maxYaw, maxYaw), yawResponse, dt);
     this.heading += this.angVel * dt;
@@ -400,7 +400,7 @@ export class Campervan {
     // van feel heavy over crests and in S-bends. Separate from the heading
     // integrator — visual only.
     const latForce = clamp(this.speed * this.angVel, -6, 6); // m/s², clamped
-    const targetRoll = this._groundRoll - latForce * V.bodyRoll;
+    const targetRoll = this._groundRoll + latForce * V.bodyRoll;
     const targetPitch = this._groundPitch + clamp(accel, -8, 8) * V.squat * Math.sign(this.speed || 1) * -1;
     this._rollVel += ((targetRoll - this.roll) * V.rollSpring - this._rollVel * V.rollDamp) * dt;
     this.roll += this._rollVel * dt;

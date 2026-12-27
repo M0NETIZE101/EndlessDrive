@@ -29,6 +29,12 @@ const BIOMES = [
 
 const VEHICLE_IDS = ['blue', 'green', 'orange', 'red', 'car1', 'car2'];
 
+// start location: the highway start line, or the destination city's exit
+const START_ATS = [
+  { id: 'highway', label: 'HIGHWAY' },
+  { id: 'city',    label: '🏙 CITY ENTRANCE' },
+];
+
 const STORE_KEY = 'endless_drive_settings';
 
 export function loadSettings() {
@@ -44,12 +50,13 @@ export function loadSettings() {
       vehicle: VEHICLE_IDS.includes(s.vehicle) ? s.vehicle : 'blue',
       density: ['low', 'medium', 'high'].includes(s.density) ? s.density : 'medium',
       radioStation: typeof s.radioStation === 'string' ? s.radioStation : 'off',
+      startAt: START_ATS.some((x) => x.id === s.startAt) ? s.startAt : 'highway',
     };
   } catch (e) { /* fresh start */ }
   return {
     graphics: 'auto', shadows: true, traffic: true, invertSteer: false,
     volume: 70, biome: CONFIG.snow.spawnBiome, vehicle: 'blue',
-    density: 'medium', radioStation: 'off',
+    density: 'medium', radioStation: 'off', startAt: 'highway',
   };
 }
 
@@ -92,6 +99,13 @@ export class Menu {
       this._refreshBiome();
       this.cb.onSettings(this.settings); // re-lock the spawn biome live (demo recolours)
     });
+    document.getElementById('startat-btn').addEventListener('click', () => {
+      const i = START_ATS.findIndex((x) => x.id === this.settings.startAt);
+      this.settings.startAt = START_ATS[(i + 1) % START_ATS.length].id;
+      saveSettings(this.settings);
+      this._refreshStartAt();
+      this.cb.onSettings(this.settings);
+    });
 
     const bindSeg = (key, apply) => {
       document.querySelectorAll(`#menu-settings .seg[data-setting="${key}"] button`)
@@ -119,6 +133,7 @@ export class Menu {
     vol.addEventListener('blur', () => this._persistVolumeNow());
 
     this._refreshBiome();
+    this._refreshStartAt();
     this._syncSettings(false); // L4: mount only syncs the DOM — no write
 
     const seedPill = document.getElementById('seed-pill');
@@ -149,6 +164,7 @@ export class Menu {
     document.getElementById('btn-drive').classList.toggle('hidden', pause);
     document.getElementById('btn-resume').classList.toggle('hidden', !pause);
     document.getElementById('biome-row').classList.toggle('hidden', pause);
+    document.getElementById('startat-row').classList.toggle('hidden', pause);
     document.getElementById('menu-settings').classList.add('hidden');
     this.stack.classList.remove('hidden');
     this.footer.classList.remove('hidden');
@@ -179,6 +195,11 @@ export class Menu {
     const el = document.getElementById('biome-value');
     el.textContent = b.label;
     el.dataset.biome = b.id;
+  }
+
+  _refreshStartAt() {
+    const x = START_ATS.find((y) => y.id === this.settings.startAt) ?? START_ATS[0];
+    document.getElementById('startat-value').textContent = x.label;
   }
 
   /** Mirror settings onto the UI. `persist=false` skips the localStorage

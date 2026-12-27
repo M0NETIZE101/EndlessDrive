@@ -120,7 +120,7 @@ export class CameraRig {
         back.z += (van.vz / spd - f.z) * k;
         back.normalize();
       }
-      const swing = van.roll * 6;
+      const swing = -van.roll * 6;
       desired.set(
         van.position.x - back.x * CAM.chaseDistance - f.z * swing,
         van.position.y + CAM.chaseHeight,

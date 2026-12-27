@@ -17,23 +17,23 @@ export const CONFIG = {
     wheelbase: 3.0,       // used for the steering model
     maxSpeedRoad: 33,     // ~120 km/h
     maxSpeedOffroad: 12,  // grass slows you down (~43 km/h)
-    accel: 9.0,
-    brake: 16.0,
+    accel: 5.5,
+    brake: 10,
     reverseSpeed: 7.0,
-    drag: 0.28,           // linear rolling resistance (1/s)
-    dragQuadratic: 0.0038,
+    drag: 0.05,           // linear rolling resistance (1/s)
+    dragQuadratic: 0.0035,
     maxSteer: 0.58,       // rad at standstill
     steerFade: 0.055,     // steering authority fades with speed
-    steerRate: 5.0,       // how fast the wheel turns (1/s)
+    steerRate: 3.5,       // how fast the wheel turns (1/s)
     steerProgressive: 0.45, // steering curve: gentle near centre, full
                           //   authority at lock — small corrections stay
                           //   smooth (slowroads-style progressive feel)
     steerCenter: 6.5,     // 1/s: self-centering boost when the wheel is
                           //   released (damps the wheel back to straight)
-    yawRateBoost: 1.6,    // low-speed manoeuvrability boost
+    yawRateBoost: 0.4,    // low-speed manoeuvrability boost
     turnInSpeed: 3.0,     // crawl speed (m/s): steering authority ramps up to
                           //   it from zero — the van never spins in place
-    yawResponse: 7.5,     // yaw rate chases the steering target at this rate
+    yawResponse: 4.5,     // yaw rate chases the steering target at this rate
                           //   (1/s) — angular inertia, the four-wheeler feel
     yawResponseOffroad: 4.0, // sluggish, wandering yaw on grass
     grip: 9.0,            // lateral tire grip on tarmac (1/s): how fast
@@ -41,7 +41,7 @@ export const CONFIG = {
     offroadGrip: 3.2,     // lateral grip on grass (1/s): slides linger
     offroadDrag: 1.6,     // longitudinal grass drag (m/s²) — soft recovery,
                           //   the van never gets stuck off the tarmac
-    bodyRoll: 0.018,      // visual lean per m/s² of lateral force (clamped)
+    bodyRoll: 0.01,       // visual lean per m/s² of lateral force (clamped)
     squat: 0.008,         // visual pitch under accel/brake (rad per m/s²)
     bumpOffroad: 0.05,    // chassis noise off the tarmac
     gravity: 9.81,        // m/s² — the slope term accelerates you downhill
@@ -51,7 +51,7 @@ export const CONFIG = {
     // axle tire model (the "heavy van, not a bicycle" upgrade):
     // lateral tire forces saturate with slip instead of decaying forever
     tireStiffness: 14,    // 1/s: lateral force builds at this rate per slip
-    tireSaturation: 11.5, // m/s²: max lateral acceleration per axle (μ·g)
+    tireSaturation: 7,    // m/s²: max lateral acceleration per axle (μ·g)
     understeerBias: 0.82, // rear/front axle grip ratio — front saturates
                           //   first at speed → gentle, safe understeer
     turnInLag: 3.2,       // 1/s: front-axle response delay at speed (the
@@ -151,6 +151,23 @@ export const CONFIG = {
     streetEvery: 140,     // metres between city street-strip (plaza) slots
     spawnRadius: 750,     // metres around the spawn a city start-biome
                           //   selection forces city weight (fades out)
+  },
+
+  // ---- destination city (fixed-layout zone off the highway) ----
+  // Step 1: one exit road + a street grid in a flat 260 x 260 m area, at a
+  // scanned anchor along the highway. Static — no collisions/NPCs/traffic.
+  destination: {
+    arcMin: 1200,         // first anchor arc to try (m from the start line)
+    arcMax: 2400,         // last anchor arc to try
+    arcStep: 100,         // anchor scan step (m)
+    offset: 240,          // zone centre distance off the centreline (m)
+    half: 130,            // flat area half size (260 x 260 m)
+    clearDist: 100,       // min distance every highway point keeps to the area (m)
+    blend: 60,            // flatten blend band outside the area (m)
+    streetHalf: 4.5,      // street half width (9 m pavements driveable)
+    setback: 5.5,         // building front setback from the street edge (m)
+    crossVs: [-65, 0, 65],// cross street centres along the main street (m)
+    crossHalf: 70,        // cross street half length (140 m)
   },
 
   // ---- audio ----
