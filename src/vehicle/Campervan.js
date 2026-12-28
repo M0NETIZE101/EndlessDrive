@@ -361,6 +361,15 @@ export class Campervan {
     this.position.z += this.vz * dt;
     this.distance += Math.abs(fwdSpeed) * dt;
 
+    // ---- building collision ----
+    // push-out + slide against building footprints: done AFTER integrating
+    // position and BEFORE ground conforming, so the van settles on the
+    // plaza surface at the corrected spot. Velocity is only touched in this
+    // helper (removing the into-wall component), never the heading.
+    if (this._collideBuildings()) {
+      this.speed = this.vx * sinH + this.vz * cosH; // HUD/physics stay in sync
+    }
+
     // ---- ground conforming ----
     // track the road index continuously within a window around the previous
     // index — a raw global nearest can jump to a different road section when
@@ -408,6 +417,98 @@ export class Campervan {
     this.pitch += this._pitchVel * dt;
 
     this._applyTransform();
+  }
+
+  // ---- building collision: circle probes vs oriented footprints ----
+  /**
+   * Two probe circles (radius 1.5 m) at ±0.85 m along the body forward
+   * axis sample the van against nearby building footprints. On a hit the
+   * van is pushed out along the wall normal and ONLY the into-wall
+   * velocity component is removed, so the van slides along walls instead
+   * of sticking or bouncing. Buildings only — no traffic, people, lamps
+   * or trees, and no damage.
+   */
+  _collideBuildings() {
+    const RADIUS = 1.5, FORWARD = 0.85;
+    const boxes = [];
+    const cx = this.position.x, cz = this.position.z;
+    // gather from both city sources: endless-town rows and the destination
+    // city grid. Cheap centre-distance reject first (reach 0.85 + 1.5 m
+    // probe, plus generous box half-diagonal margin)
+    for (const src of [this.world.city?._placed, this.world.destination?.placed]) {
+      if (!src) continue;
+      for (const b of src) {
+        // reject by centre distance minus the FARTHEST possible contact:
+        // along the diagonal the probe circle first touches at
+        // hypot(e1 + R, e2 + R) from the box centre, and the probe itself
+        // rides 0.85 m ahead/behind the van centre. A flat cutoff (or
+        // R + half-diagonal) misses the end face of a long wall.
+        const ddx = b.x - cx, ddz = b.z - cz;
+        const reach = FORWARD + Math.hypot(b.e1 + RADIUS, b.e2 + RADIUS);
+        if (ddx * ddx + ddz * ddz < reach * reach) boxes.push(b);
+      }
+    }
+    if (!boxes.length) return false;
+
+    const fx = this.forward.x, fz = this.forward.z;
+    let hit = false;
+    // two iterations: the push-out of probe B can move the van back into
+    // a wall probe A just resolved — one extra pass settles that
+    for (let iter = 0; iter < 2; iter++) {
+      for (const sgn of [1, -1]) {
+        // probe centre: ±FORWARD along body forward
+        const prx = this.position.x + fx * FORWARD * sgn;
+        const prz = this.position.z + fz * FORWARD * sgn;
+        for (const b of boxes) {
+          // probe centre in box-local coords (a1 = facade, a2 = depth axes)
+          const lx = (prx - b.x) * b.a1x + (prz - b.z) * b.a1z;
+          const lz = (prx - b.x) * b.a2x + (prz - b.z) * b.a2z;
+          // closest point on the rectangle, and push-out vector
+          let nx, nz, depth;
+          if (Math.abs(lx) <= b.e1 && Math.abs(lz) <= b.e2) {
+            // centre INSIDE the box: no closest-point normal exists — push
+            // out through the nearest face by (face distance + RADIUS)
+            const dxl = b.e1 - Math.abs(lx); // distance to left/right face
+            const dzl = b.e2 - Math.abs(lz); // distance to front/back face
+            if (dxl < dzl) { // nearest is a facade (a1) face
+              nx = b.a1x * Math.sign(lx || 1); nz = b.a1z * Math.sign(lx || 1);
+              depth = dxl + RADIUS;
+            } else { // nearest is a side (a2) face
+              nx = b.a2x * Math.sign(lz || 1); nz = b.a2z * Math.sign(lz || 1);
+              depth = dzl + RADIUS;
+            }
+          } else {
+            // outside: closest point = clamp, normal = probe − closest
+            const qx = clamp(lx, -b.e1, b.e1), qz = clamp(lz, -b.e2, b.e2);
+            const ddx = lx - qx, ddz = lz - qz;
+            const dist = Math.hypot(ddx, ddz);
+            if (dist >= RADIUS) continue; // no contact
+            if (dist < 1e-6) continue; // degenerate: probe centre ON the edge
+            // world-space normal (box axes are unit, so this transform is
+            // just the axis-weighted sum of the local deltas)
+            nx = ddx * b.a1x + ddz * b.a2x;
+            nz = ddx * b.a1z + ddz * b.a2z;
+            const nlen = Math.hypot(nx, nz) || 1;
+            nx /= nlen; nz /= nlen;
+            depth = RADIUS - dist;
+          }
+          hit = true;
+          // push the van out along the wall normal
+          this.position.x += nx * depth;
+          this.position.z += nz * depth;
+          // remove ONLY the velocity into the wall — the tangential
+          // component survives, so the van slides along the wall
+          const vn = this.vx * nx + this.vz * nz;
+          if (vn < 0) {
+            this.vx -= nx * vn;
+            this.vz -= nz * vn;
+          }
+        }
+      }
+      // second iteration re-tests with the corrected position — probe
+      // centres are recomputed from this.position at the top of each pass
+    }
+    return hit;
   }
 
   _applyTransform() {

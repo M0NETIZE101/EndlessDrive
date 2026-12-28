@@ -45,6 +45,7 @@ export class DestinationCity {
     this.ux = 1; this.uz = 0;   // unit u axis (along the highway)
     this.vx = 0; this.vz = 1;   // unit v axis (centreline → zone)
     this.streets = [];          // flat grid segments { ax, az, bx, bz }
+    this.placed = [];           // building footprints { x, z, a1x, a1z, e1, a2x, a2z, e2 } — van collision reads these
     this._exit = null;          // { ax, az, dx, dz, len2 } junction → gate
   }
 
@@ -314,7 +315,16 @@ export class DestinationCity {
       mesh.instanceMatrix.needsUpdate = true;
       this.group.add(mesh);
     }
+    // publish the footprints for the van's collision probe (and keep them
+    // in sync: build() runs once, so this list only changes on teardown)
+    this.placed = placed;
     console.log(`[destination] ${placed.length} buildings along the grid`);
+  }
+
+  /** Release state (telemetry/tests). Footprints die with the buildings. */
+  dispose() {
+    this.placed.length = 0;
+    this.built = false;
   }
 
   /** SAT overlap between two rotated footprints (same test as City rows). */

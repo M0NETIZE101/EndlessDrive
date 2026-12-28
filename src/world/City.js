@@ -706,11 +706,9 @@ export class City {
     const points = road.points;
     const upto = points.length - 6;
     const playerS = road.sAt(Math.min(playerIndex ?? 8, points.length - 1));
-    // prune planted footprints well behind the player — keeps the SAT gate
-    // short, and boxes from a previous town never block the current one
-    if (this._placed.length && this._placed[0].s < playerS - 260) {
-      this._placed = this._placed.filter((b) => b.s >= playerS - 260);
-    }
+    // NOTE: no distance-based pruning of _placed — boxes leave the list only
+    // when their pool slot is ring-evicted (see _advanceRow), so the list
+    // always matches the visible buildings exactly
     let i = Math.max(this._plantedUpTo, 10);
     if (upto > i) {
       let inCity = false;
@@ -847,6 +845,17 @@ export class City {
       }
       row.skips = 0;
 
+      // slot-synced footprint: _place ring-evicts slot p.next, so the box
+      // whose building lives there must leave the list at the same time —
+      // otherwise a recycled slot would collide against a vanished building
+      const slotP = this.pools[name];
+      const slot = slotP ? slotP.next : -1;
+      if (slot >= 0) {
+        box.poolName = name;
+        box.slot = slot;
+        const di = this._placed.findIndex((b) => b.poolName === name && b.slot === slot);
+        if (di >= 0) this._placed.splice(di, 1);
+      }
       this._place(name, bx, y, bz, yaw, 1); // original scale — no jitter
       this._placed.push(box);
 
