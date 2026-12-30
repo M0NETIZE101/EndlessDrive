@@ -34,13 +34,16 @@ export class World {
     this.forest.attach(this.scene);
   }
 
-  /** Parked cars + moving traffic + city, all from the two vehicle GLBs. */
-  attachCars(carsGltf, vansGltf = null) {
-    this.roadsideCars = new RoadsideCars(carsGltf, this);
+  /**
+   * Parked cars + moving traffic, all from muscle_car_low_poly.glb (plus
+   * campervan paint variants + NPC drivers from the characters pack).
+   */
+  attachCars(muscleGltf, vansGltf = null, npcsGltf = null) {
+    this.roadsideCars = new RoadsideCars(muscleGltf, this, npcsGltf);
     this.roadsideCars.attach(this.scene);
-    // moving traffic: cartoon cars + campervan paint variants — extraction
-    // logs if either asset is missing a variant
-    this.traffic = new Traffic(carsGltf, this, vansGltf);
+    // moving traffic: muscle cars (articulated wheels + drivers) +
+    // campervan paint variants — extraction logs if either asset is missing
+    this.traffic = new Traffic(muscleGltf, this, vansGltf, npcsGltf);
     this.traffic.attach(this.scene);
   }
 
@@ -49,8 +52,8 @@ export class World {
    * buildings + streetlights/NPCs). Assets are optional; City logs and
    * degrades per-missing-piece.
    */
-  attachCity(buildingsGltf, carsGltf, cityPackGltf) {
-    this.city = new City(buildingsGltf, carsGltf, cityPackGltf, this);
+  attachCity(buildingsGltf, carsGltf, cityPackGltf, npcsGltf = null) {
+    this.city = new City(buildingsGltf, carsGltf, cityPackGltf, this, npcsGltf);
     this.city.attach(this.scene);
   }
 

@@ -1,29 +1,45 @@
 /**
  * RoadsideCars.js — parked cars along the route, from the uploaded
- * road_with_cars_cartoon_style.glb.
+ * muscle_car_low_poly.glb.
  *
- * The GLB is a Sketchfab diorama; only its two complete car subtrees
- * (Car1 = red, Car2 = green) are used. Each car's meshes are baked into
- * one vertex-coloured geometry (same merge style as Landmarks, so the
- * flat cartoon materials survive as per-vertex colours) and planted as
- * two InstancedMesh pools — deterministic slots every `spacing` metres
- * roll a parked car on the grass verge, angled along the road.
+ * Each car variant's meshes are baked into one vertex-coloured geometry
+ * (body + glass + wheels at their pivot poses — parked cars never spin
+ * wheels, so the articulation is not needed here) and planted as
+ * InstancedMesh pools — deterministic slots every `spacing` metres roll a
+ * parked car on the grass verge, angled along the road.
+ *
+ * Broken-down scenes: a rolled slot may also plant an NPC character (from
+ * 20_npc_characters_pack_-_lowpoly.glb) standing at the front bumper,
+ * facing the car — the driver apparently inspecting the engine.
  */
 import * as THREE from 'three';
 import { CONFIG } from '../config.js';
 import { makeRng } from '../utils/noise.js';
-import { extractCarGeometry } from './carGeometry.js';
+import { extractMuscleCarParts, extractNpcGeometry, mergeCarParts, MUSCLE_VARIANTS, NPC_NAMES } from './carGeometry.js';
 
 const C = CONFIG.roadsideCars;
 const R = CONFIG.road;
 
 const _euler = new THREE.Euler();
 
+/**
+ * Merge geometries that already carry vertex colours, injecting a flat
+ * colour for parts without one (the glass). Thin adapter over mergeCarParts.
+ */
+function mergeColored(parts) {
+  return mergeCarParts(parts.map((p) => {
+    const attr = p.geo.attributes.color;
+    if (attr) return { geo: p.geo, colors: new Float32Array(attr.array) };
+    return { geo: p.geo, color: new THREE.Color(p.color ?? '#ffffff') };
+  }));
+}
+
 export class RoadsideCars {
-  constructor(gltf, world) {
+  constructor(gltf, world, npcsGltf = null) {
     this.world = world;
     this._plantedSlot = -1;
     this.pools = {};
+    this.npcPools = [];       // broken-down bystanders: one InstancedMesh per character
     this.disabled = false;
     this._scratch = {
       m: new THREE.Matrix4(),
@@ -44,33 +60,56 @@ export class RoadsideCars {
       this.disabled = true;
       return;
     }
-    this._buildPools(gltf);
+    this._buildPools(gltf, npcsGltf);
   }
 
-  _buildPools(gltf) {
+  _buildPools(gltf, npcsGltf) {
     const scene = gltf.scene;
     const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 });
-    // shared extraction (carGeometry.js): merged vertex-coloured geometry,
-    // long axis on Z, nose at +Z, normalised to C.length, grounded+centred
-    const defs = [
-      ['red', extractCarGeometry(scene, 'Car1', C.length)],
-      ['green', extractCarGeometry(scene, 'Car2', C.length)],
-    ];
-    for (const [name, geo] of defs) {
-      if (!geo) continue; // variant missing from the file — logged by the extractor
+    // muscle car variants: body + glass (tinted, reads as windows) + the
+    // four wheels baked at their pivot poses into ONE static geometry
+    for (const shortName of C.variants) {
+      const nodeName = MUSCLE_VARIANTS[shortName] ?? shortName;
+      const parts = extractMuscleCarParts(scene, nodeName, C.length);
+      if (!parts) continue; // variant missing from the file — logged by the extractor
+      const merged = [{ geo: parts.body }];
+      if (parts.window) merged.push({ geo: parts.window, color: new THREE.Color('#39434a') });
+      for (const w of parts.wheels) {
+        merged.push({ geo: w.geo.translate(w.x, w.y, w.z) });
+      }
+      const geo = merged.length === 1
+        ? merged[0].geo
+        : mergeColored(merged);
       const mesh = new THREE.InstancedMesh(geo, material, C.poolPerVariant);
       mesh.count = 0;
       mesh.castShadow = true;
       mesh.receiveShadow = true;
       mesh.frustumCulled = false;
       mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-      this.pools[name] = { mesh, next: 0, cap: C.poolPerVariant, dirty: false };
+      this.pools[shortName] = { mesh, next: 0, cap: C.poolPerVariant, dirty: false };
+    }
+    // broken-down bystanders: ONE InstancedMesh per pack character — each
+    // planted bystander picks a single character via rng (merging every
+    // character into one geometry would stack them all at one origin)
+    if (npcsGltf?.scene && C.brokenChance > 0) {
+      for (let i = 0; i < C.brokenNpcs; i++) {
+        const g = extractNpcGeometry(npcsGltf.scene, NPC_NAMES[i % NPC_NAMES.length], 1.75);
+        if (!g) continue; // character missing from the pack — logged by the extractor
+        const mesh = new THREE.InstancedMesh(g, material, 8);
+        mesh.count = 0;
+        mesh.castShadow = true;
+        mesh.frustumCulled = false;
+        mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+        mesh.visible = false; // armed when the first bystander of this character plants
+        this.npcPools.push({ mesh, cap: 8, next: 0, dirty: false });
+      }
     }
   }
 
   attach(scene) {
     if (this.disabled) return;
     for (const p of Object.values(this.pools)) scene.add(p.mesh);
+    for (const p of this.npcPools) scene.add(p.mesh);
   }
 
   _place(poolName, x, y, z, yaw, pitch, roll) {
@@ -83,6 +122,29 @@ export class RoadsideCars {
     p.mesh.setMatrixAt(p.next, s.m);
     p.next = (p.next + 1) % p.cap;
     p.mesh.count = Math.min(p.mesh.count + 1, p.cap);
+    p.dirty = true;
+  }
+
+  /** One NPC bystander at the car's front bumper, facing the bonnet. */
+  _placeNpc(x, z, y, carYaw, rng) {
+    if (!this.npcPools.length) return;
+    const s = this._scratch;
+    // stand 1.4 m ahead of the nose, slightly to the driver's side
+    const fx = Math.sin(carYaw), fz = Math.cos(carYaw);
+    const nx = x + fx * 2.9 + fz * 0.9;
+    const nz = z + fz * 2.9 - fx * 0.9;
+    const ny = this.world.heightAt(nx, nz);
+    if (!isFinite(ny)) return;
+    s.pos.set(nx, ny, nz);
+    s.q.setFromEuler(_euler.set(0, Math.atan2(-fx, -fz), 0, 'YXZ')); // face the car
+    s.scale.set(1, 1, 1);
+    s.m.compose(s.pos, s.q, s.scale);
+    // one character per scene, picked by the slot's rng
+    const p = this.npcPools[Math.floor(rng() * this.npcPools.length)];
+    p.mesh.setMatrixAt(p.next % p.cap, s.m);
+    p.next++;
+    p.mesh.count = Math.min(p.mesh.count + 1, p.cap);
+    p.mesh.visible = true;
     p.dirty = true;
   }
 
@@ -106,7 +168,7 @@ export class RoadsideCars {
       this._plantedSlot++;
       const rng = makeRng((this._plantedSlot * 91762317) ^ this.world.seed);
       if (rng() >= C.chance) continue;
-      const variant = rng() < 0.5 ? 'red' : 'green';
+      const variant = C.variants[Math.floor(rng() * C.variants.length)];
       if (!this.pools[variant]) continue;
       const side = rng() < 0.5 ? -1 : 1;
       const off = R.halfWidth + C.offsetMin + rng() * (C.offsetMax - C.offsetMin);
@@ -140,8 +202,16 @@ export class RoadsideCars {
       // +4 cm so grass tufts don't swallow the wheel bottoms
       const y = (hF + hB + hR + hL) / 4 + 0.04;
       this._place(variant, x, y, z, yaw, pitch, roll);
+      // broken-down look: an NPC inspecting the front of the car
+      if (rng() < C.brokenChance) this._placeNpc(x, z, y, yaw, rng);
     }
     for (const p of Object.values(this.pools)) {
+      if (p.dirty) {
+        p.mesh.instanceMatrix.needsUpdate = true;
+        p.dirty = false;
+      }
+    }
+    for (const p of this.npcPools) {
       if (p.dirty) {
         p.mesh.instanceMatrix.needsUpdate = true;
         p.dirty = false;

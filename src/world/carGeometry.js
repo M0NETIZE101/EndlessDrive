@@ -328,3 +328,263 @@ export function extractVanGeometry(scene, paintName, length) {
   }
   return geo;
 }
+
+// ------------------------------------------------------------ NPC pack +
+// muscle car (shared texture→vertex-colour baking)
+
+/**
+ * Bake one mesh's texture into per-vertex colours (same sampling as
+ * extractVanGeometry): draws the material map to a shared canvas once per
+ * texture and samples each vertex's UV. `cache` = { ctx, tex } kept across
+ * calls within one extraction. Returns null when there is no map — the
+ * caller falls back to material.color.
+ */
+function bakeVertexColors(geo, mat, cache) {
+  const map = mat && mat.map;
+  if (!map || !map.image || !geo.attributes.uv) return null;
+  if (cache.tex !== map) {
+    const img = map.image;
+    if (!cache.ctx) {
+      cache.ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+    }
+    cache.ctx.canvas.width = img.width;
+    cache.ctx.canvas.height = img.height;
+    cache.ctx.drawImage(img, 0, 0);
+    cache.tex = map;
+  }
+  const n = geo.attributes.position.count;
+  const colors = new Float32Array(n * 3);
+  const uvs = geo.attributes.uv;
+  const img = cache.ctx.canvas;
+  const px = cache.ctx.getImageData(0, 0, img.width, img.height).data;
+  const srgbToLinear = (c) => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  for (let i = 0; i < n; i++) {
+    const xi = Math.min(img.width - 1, Math.max(0, Math.floor(uvs.getX(i) * img.width)));
+    const yi = Math.min(img.height - 1, Math.max(0, Math.floor(uvs.getY(i) * img.height)));
+    const o = (yi * img.width + xi) * 4;
+    let r = srgbToLinear(px[o] / 255);
+    let g = srgbToLinear(px[o + 1] / 255);
+    let b = srgbToLinear(px[o + 2] / 255);
+    if (Math.max(r, g, b) < 0.06) r = g = b = 0.13; // dark-part floor
+    colors[i * 3] = r; colors[i * 3 + 1] = g; colors[i * 3 + 2] = b;
+  }
+  return colors;
+}
+
+/** Merge baked parts [{geo, colors?|color?}] — thin wrapper over mergeCarParts. */
+function mergeBaked(parts) {
+  return mergeCarParts(parts.map((p) => ({
+    geo: p.geo,
+    color: p.colors ? undefined : (p.color ?? FALLBACK.clone()),
+    colors: p.colors,
+  })));
+}
+
+/**
+ * Extract one muscle car variant (muscle_car_low_poly.glb, nodes
+ * "Muscle_car_Red"…"Muscle_car_Blue") as SEPARATED parts so wheels can
+ * spin and steer: { body, window, wheels: [{geo, x, y, z, front}] }.
+ *
+ * body  — merged, vertex-coloured from the paint texture (includes the
+ *         steering wheel), long axis on Z, nose +Z (front wheel pivots sit
+ *         at +Z in the file), scaled to `length`, grounded, centred.
+ * window — the glass geometry, separate (baked material is transparent —
+ *         callers give it an alpha material so seated drivers show through).
+ * wheels — one geometry per wheel, baked relative to its PIVOT node so it
+ *         is centred on the axle; (x, y, z) = pivot position in the final
+ *         car space; front = pivot name starts with "front".
+ */
+export function extractMuscleCarParts(scene, variantName, length) {
+  if (!scene) return null;
+  scene.updateMatrixWorld(true);
+  let root = null;
+  scene.traverse((o) => {
+    if (!root && o.isObject3D && o.name === 'RootNode') {
+      root = (o.children || []).find((c) => c.name === variantName);
+    }
+  });
+  if (!root) {
+    console.warn(`[cars] muscle car GLB has no "${variantName}" variant — skipping`);
+    return null;
+  }
+  root.updateMatrixWorld(true);
+  const invRoot = new THREE.Matrix4().copy(root.matrixWorld).invert();
+  const cache = { ctx: null, tex: null };
+
+  const bodyParts = [];
+  let windowGeo = null;
+  const wheels = [];
+  root.traverse((o) => {
+    if (!o.isMesh || !o.geometry?.attributes?.position) return;
+    // wheel meshes live UNDER a pivot node — skip them here; they are
+    // baked relative to their pivot further down
+    if (/wheel/i.test(o.parent?.name ?? '')) return;
+    const geo = o.geometry.clone();
+    geo.applyMatrix4(new THREE.Matrix4().multiplyMatrices(invRoot, o.matrixWorld));
+    if (!geo.attributes.normal) geo.computeVertexNormals();
+    const mat = Array.isArray(o.material) ? o.material[0] : o.material;
+    if (/window/i.test(o.name) || /window/i.test(o.parent?.name ?? '')) {
+      // merge all glass into one geometry (plain material, no colours)
+      if (windowGeo) {
+        windowGeo = mergeCarParts([
+          { geo: windowGeo, color: new THREE.Color('#ffffff') },
+          { geo, color: new THREE.Color('#ffffff') },
+        ]);
+      } else windowGeo = geo;
+      return;
+    }
+    const colors = bakeVertexColors(geo, mat, cache);
+    bodyParts.push(colors ? { geo, colors } : { geo, color: mat?.color ?? FALLBACK.clone() });
+  });
+  // wheel pivots: nodes named front/rear_wheel_*, translation-only
+  for (const node of root.children) {
+    if (!/^(front|rear)_wheel/i.test(node.name)) continue;
+    node.updateMatrixWorld(true);
+    const invPivot = new THREE.Matrix4().copy(node.matrixWorld).invert();
+    const rel = new THREE.Vector3().setFromMatrixPosition(
+      new THREE.Matrix4().multiplyMatrices(invRoot, node.matrixWorld),
+    );
+    const wheelParts = [];
+    node.traverse((o) => {
+      if (!o.isMesh || !o.geometry?.attributes?.position) return;
+      const geo = o.geometry.clone();
+      geo.applyMatrix4(new THREE.Matrix4().multiplyMatrices(invPivot, o.matrixWorld));
+      if (!geo.attributes.normal) geo.computeVertexNormals();
+      const mat = Array.isArray(o.material) ? o.material[0] : o.material;
+      const colors = bakeVertexColors(geo, mat, cache);
+      wheelParts.push(colors ? { geo, colors } : { geo, color: mat?.color ?? FALLBACK.clone() });
+    });
+    if (!wheelParts.length) continue;
+    wheels.push({
+      geo: mergeBaked(wheelParts),
+      x: rel.x, y: rel.y, z: rel.z,
+      front: /^front/i.test(node.name),
+    });
+  }
+  if (!bodyParts.length) {
+    console.warn(`[cars] "${variantName}" has no body meshes — skipping`);
+    return null;
+  }
+  const body = mergeBaked(bodyParts);
+
+  // ---- normalise: union box over body + window + wheels-at-pivots ----
+  const box = new THREE.Box3().copy(body.boundingBox);
+  if (windowGeo) {
+    windowGeo.computeBoundingBox();
+    box.union(windowGeo.boundingBox);
+  }
+  const wheelBoxes = [];
+  for (const w of wheels) {
+    w.geo.computeBoundingBox();
+    const wb = w.geo.boundingBox.clone().translate(new THREE.Vector3(w.x, w.y, w.z));
+    wheelBoxes.push(wb);
+    box.union(wb);
+  }
+  const size = box.getSize(new THREE.Vector3());
+  if (size.x > size.z) { // keep nose +Z convention
+    body.rotateY(Math.PI / 2);
+    if (windowGeo) windowGeo.rotateY(Math.PI / 2);
+    for (const w of wheels) { const t = w.x; w.x = -w.z; w.z = t; }
+    box.copy(body.boundingBox);
+  }
+  const scale = length / Math.max(size.x, size.z);
+  body.scale(scale, scale, scale);
+  if (windowGeo) windowGeo.scale(scale, scale, scale);
+  for (const w of wheels) { w.x *= scale; w.y *= scale; w.z *= scale; w.geo.scale(scale, scale, scale); }
+  // ground + centre: recompute after scale
+  const box2 = new THREE.Box3().copy(body.boundingBox);
+  for (const w of wheels) {
+    const wb = w.geo.boundingBox.clone().translate(new THREE.Vector3(w.x, w.y, w.z));
+    box2.union(wb);
+  }
+  const c = box2.getCenter(new THREE.Vector3());
+  const dx = -c.x, dy = -box2.min.y, dz = -c.z;
+  body.translate(dx, dy, dz);
+  if (windowGeo) windowGeo.translate(dx, dy, dz);
+  for (const w of wheels) { w.x += dx; w.y += dy; w.z += dz; w.geo.translate(0, 0, 0); }
+  return { body, window: windowGeo, wheels };
+}
+
+/**
+ * NPC pack node names, as GLTFLoader sanitises them ("NPC 01" in the file
+ * → "NPC_01" at runtime) — index 0-based here.
+ */
+export const NPC_NAMES = Array.from({ length: 20 }, (_, i) => `NPC_${String(i + 1).padStart(2, '0')}`);
+
+/**
+ * muscle_car_low_poly.glb variant subtree names — short config names map
+ * to the real GLB node names in ONE place (same pattern as VAN_VARIANTS).
+ */
+export const MUSCLE_VARIANTS = {
+  red: 'Muscle_car_Red',
+  black: 'Muscle_car_Black',
+  bw: 'Muscle_car_Black_and_white',
+  pink: 'Muscle_car_Pink',
+  yellow: 'Muscle_car_Yellow',
+  white: 'Muscle_car_White',
+  green: 'Muscle_car_Green',
+  blue: 'Muscle_car_Blue',
+};
+
+function lowerArms(geo, height) {
+  const k = height / 1.75;
+  const px = 0.19 * k, py = 1.42 * k;
+  const pos = geo.attributes.position, nrm = geo.attributes.normal;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), y = pos.getY(i), ax = Math.abs(x), side = Math.sign(x);
+    if (y < 1.15 * k || ax <= 0.16 * k) continue;
+    const t = Math.min(1, (ax - 0.16 * k) / (0.14 * k));
+    const a = -side * 1.3 * t * t * (3 - 2 * t);
+    const c = Math.cos(a), s = Math.sin(a), dx = x - side * px, dy = y - py;
+    pos.setXY(i, side * px + dx * c - dy * s, py + dx * s + dy * c);
+    const nx = nrm.getX(i), ny = nrm.getY(i);
+    nrm.setXY(i, nx * c - ny * s, nx * s + ny * c);
+  }
+}
+
+/**
+ * Extract one character from 20_npc_characters_pack_-_lowpoly.glb as an
+ * upright ~`height` m vertex-coloured geometry (feet at y=0, facing +Z —
+ * the same convention as City's walking NPCs and the quest cast).
+ */
+export function extractNpcGeometry(scene, nodeName, height = 1.75) {
+  if (!scene) return null;
+  scene.updateMatrixWorld(true);
+  let root = null;
+  scene.traverse((o) => {
+    if (!root && o.isObject3D && o.name === nodeName) root = o;
+  });
+  if (!root) {
+    console.warn(`[npc] pack has no "${nodeName}" — skipping`);
+    return null;
+  }
+  root.updateMatrixWorld(true);
+  const inv = new THREE.Matrix4().copy(root.matrixWorld).invert();
+  const cache = { ctx: null, tex: null };
+  const parts = [];
+  root.traverse((o) => {
+    if (!o.isMesh || !o.geometry?.attributes?.position) return;
+    const geo = o.geometry.clone();
+    geo.applyMatrix4(new THREE.Matrix4().multiplyMatrices(inv, o.matrixWorld));
+    if (!geo.attributes.normal) geo.computeVertexNormals();
+    const mat = Array.isArray(o.material) ? o.material[0] : o.material;
+    const colors = bakeVertexColors(geo, mat, cache);
+    parts.push(colors ? { geo, colors } : { geo, color: mat?.color ?? FALLBACK.clone() });
+  });
+  if (!parts.length) return null;
+  const geo = mergeBaked(parts);
+  // the pack exports characters lying on their back (height along Z) —
+  // stand them up: rotX(-90°) maps the long axis to +Y
+  const size = geo.boundingBox.getSize(new THREE.Vector3());
+  if (size.z > size.y) geo.rotateX(-Math.PI / 2);
+  geo.computeBoundingBox();
+  const sz = geo.boundingBox.getSize(new THREE.Vector3());
+  const scale = height / Math.max(sz.y, 0.01);
+  geo.scale(scale, scale, scale);
+  geo.computeBoundingBox();
+  const c = geo.boundingBox.getCenter(new THREE.Vector3());
+  geo.translate(-c.x, -geo.boundingBox.min.y, -c.z);
+  lowerArms(geo, height);
+  geo.computeBoundingBox();
+  return geo;
+}

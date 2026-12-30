@@ -235,6 +235,9 @@ export class DestinationCity {
         };
         if (this._boxesOverlap(street, box)) return false;
       }
+      // tag the footprint with its pool name — the delivery quest reads
+      // placed[] to locate the pizza shop (name) and pavement fronts (axes)
+      box.name = name;
       placed.push(box);
       if (!perProto.has(name)) perProto.set(name, []);
       perProto.get(name).push({ x, z, yaw });

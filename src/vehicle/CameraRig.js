@@ -1,11 +1,14 @@
 /**
- * CameraRig.js — chase, orbit (GTA-style mouse look) and hood cameras.
+ * CameraRig.js — chase, orbit (GTA-style mouse look), hood and first-
+ * person cameras.
  *
- * Modes (C cycles): 0 = chase, 1 = orbit, 2 = hood. Look input (pointer
- * lock / drag / touch) drops the camera into orbit automatically; after
- * ORBIT_IDLE seconds without mouse movement while driving, yaw/pitch ease
- * back behind the vehicle. Wheel/pinch zooms the orbit radius. All
- * per-frame math runs through scratch vectors — no per-frame allocation.
+ * Modes (C cycles): 0 = chase, 1 = orbit, 2 = hood, 3 = first person
+ * (driver's seat — eye inside the cabin, looking through the windscreen).
+ * Look input (pointer lock / drag / touch) drops the camera into orbit
+ * automatically; after ORBIT_IDLE seconds without mouse movement while
+ * driving, yaw/pitch ease back behind the vehicle. Wheel/pinch zooms the
+ * orbit radius. All per-frame math runs through scratch vectors — no
+ * per-frame allocation.
  */
 import * as THREE from 'three';
 import { CONFIG } from '../config.js';
@@ -17,7 +20,7 @@ export class CameraRig {
   constructor(camera, world) {
     this.camera = camera;
     this.world = world;
-    this.mode = 0; // 0 = chase, 1 = orbit, 2 = hood
+    this.mode = 0; // 0 = chase, 1 = orbit, 2 = hood, 3 = first person
     this.pos = new THREE.Vector3();
     this.look = new THREE.Vector3();
     this._first = true;
@@ -36,7 +39,7 @@ export class CameraRig {
   }
 
   toggle() {
-    this.mode = (this.mode + 1) % 3;
+    this.mode = (this.mode + 1) % 4;
     if (this.mode === 1) this._seedOrbit();
     this._first = true;
   }
@@ -49,6 +52,9 @@ export class CameraRig {
   update(dt, van, input = null, uiOpen = false) {
     this._vanRef = van;
     this._now += dt;
+    // first person sits INSIDE the shell — hide the body so the cabin
+    // walls don't fill the screen (restored in every other mode)
+    van.group.visible = this.mode !== 3;
     const f = van.forward;               // scratch vector on the van
     const speedT = clamp(Math.abs(van.speed) / CONFIG.van.maxSpeedRoad, 0, 1);
 
@@ -135,6 +141,22 @@ export class CameraRig {
       desired.y = Math.max(desired.y, this.world.heightAt(desired.x, desired.z) + 1.0);
       if (this._first) this.pos.copy(desired);
       this.pos.lerp(desired, 1 - Math.exp(-CAM.chaseLag * dt));
+    } else if (this.mode === 3) {
+      // first person — driver's seat, eye behind the windscreen. The
+      // cabin shell back-faces are culled from inside, so the view ahead
+      // is clear; a slight roll follows the chassis lean.
+      const rx = f.z, rz = -f.x; // right = up × forward
+      desired.set(
+        van.position.x + f.x * 0.35 - rx * 0.33,
+        van.position.y + 1.42,
+        van.position.z + f.z * 0.35 - rz * 0.33,
+      );
+      this.pos.copy(desired);
+      lookTarget.set(
+        van.position.x + f.x * 20,
+        van.position.y + 1.15,
+        van.position.z + f.z * 20,
+      );
     } else {
       // hood — out past the windscreen, above the headlight line
       desired.set(
@@ -150,7 +172,7 @@ export class CameraRig {
       );
     }
 
-    this.look.lerp(lookTarget, 1 - Math.exp(-(this.mode === 2 ? 18 : 8) * dt));
+    this.look.lerp(lookTarget, 1 - Math.exp(-(this.mode >= 2 ? 18 : 8) * dt));
     if (this._first) { this.look.copy(lookTarget); this._first = false; }
 
     this.camera.position.copy(this.pos);

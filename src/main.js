@@ -18,6 +18,7 @@ import { Input } from './core/Input.js';
 import { Music } from './core/Music.js';
 import { World } from './world/World.js';
 import { Snowfall } from './world/Snowfall.js';
+import { DeliveryQuest } from './world/DeliveryQuest.js';
 import { Campervan } from './vehicle/Campervan.js';
 import { CameraRig } from './vehicle/CameraRig.js';
 import { HUD } from './ui/HUD.js';
@@ -37,7 +38,7 @@ const loader = new GLTFLoader(manager);
 loader.setMeshoptDecoder(MeshoptDecoder); // city_pack.glb is meshopt-compressed
 hud.setLoadProgress(0.02, `world seed ${CONFIG.seed} — loading models…`);
 
-const [vanGltf, forestGltf, carsGltf, snowTreesGltf, buildingsGltf, cityPackGltf] = await Promise.all([
+const [vanGltf, forestGltf, carsGltf, snowTreesGltf, buildingsGltf, cityPackGltf, muscleGltf, npcsGltf] = await Promise.all([
   loader.loadAsync('assets/models/campervan.glb'),
   loader.loadAsync('assets/models/forest.glb'),
   loader.loadAsync('assets/models/road_with_cars_cartoon_style.glb'),
@@ -53,6 +54,17 @@ const [vanGltf, forestGltf, carsGltf, snowTreesGltf, buildingsGltf, cityPackGltf
     console.warn('[city] city_pack.glb failed to load — pack buildings/trees disabled:', e);
     return null;
   }),
+  // vehicles: muscle cars (traffic + parked + garage). carsGltf above now
+  // only feeds City's streetlights/street strips.
+  loader.loadAsync('assets/models/muscle_car_low_poly.glb').catch((e) => {
+    console.warn('[cars] muscle_car_low_poly.glb failed to load — traffic/parked cars disabled:', e);
+    return null;
+  }),
+  // NPC characters pack (walkers, drivers, roadside bystanders, quest cast)
+  loader.loadAsync('assets/models/20_npc_characters_pack_-_lowpoly.glb').catch((e) => {
+    console.warn('[npc] characters pack failed to load — procedural NPCs stay:', e);
+    return null;
+  }),
 ]);
 
 hud.setLoadProgress(0.35, 'growing the forest…');
@@ -60,14 +72,18 @@ hud.setLoadProgress(0.35, 'growing the forest…');
 // ---- world & vehicle ----
 const world = new World(CONFIG.seed, engine.scene);
 world.attachForest(forestGltf, snowTreesGltf);
-world.attachCars(carsGltf, vanGltf);
-if (buildingsGltf) world.attachCity(buildingsGltf, carsGltf, cityPackGltf);
+world.attachCars(muscleGltf, vanGltf, npcsGltf);
+if (buildingsGltf) world.attachCity(buildingsGltf, carsGltf, cityPackGltf, npcsGltf);
 world.attachDestination(); // fixed-layout destination city (exit + street grid)
+// pizza delivery: 3 standing NPCs on the destination's pavements (chef + 2
+// customers) — talk to the chef for a run, talk to the target to deliver
+const quest = new DeliveryQuest(world);
 
 hud.setLoadProgress(0.75, 'laying the road…');
 
-// garage assets for live vehicle swaps (van paints + cartoon cars)
-const garageAssets = { vanGltf, carsGltf };
+// garage assets for live vehicle swaps (van paints + muscle car paints —
+// the `carsGltf` slot now carries the muscle car GLB)
+const garageAssets = { vanGltf, carsGltf: muscleGltf };
 
 const van = new Campervan(vanGltf, world, CONFIG.paint);
 engine.scene.add(van.group);
@@ -310,6 +326,8 @@ engine.start((dt) => {
   cameraRig.update(dt, van, mode === 'play' ? input : null, uiOpen());
   engine.followFocus(van.position);
   hud.update(van, autopilot || mode === 'menu');
+  // quest HUD/talk prompt only while playing (never behind the menu demo)
+  if (mode === 'play') quest.update(van, input);
 
   // zone atmosphere: blend the biome palettes at the player position
   const bio = world.terrain.biomeAt(van.position.x, van.position.z);
@@ -341,6 +359,6 @@ engine.start((dt) => {
 // dev/debug hook (used by tests, harmless in production)
 window.__game = {
   van, world, engine, cameraRig, menu, music, snowfall, radio, garage,
-  garageAssets,
+  garageAssets, quest,
   autopilot: () => autopilot, mode: () => mode, uiOpen,
 };

@@ -238,7 +238,7 @@ export const CONFIG = {
     kmMarkerEvery: 1000,  // metres between km marker posts
   },
 
-  // ---- parked cars (from road_with_cars_cartoon_style.glb) ----
+  // ---- parked cars (from muscle_car_low_poly.glb) ----
   roadsideCars: {
     spacing: 520,         // metres between car slots
     chance: 0.8,          // chance a slot actually rolls a parked car
@@ -246,16 +246,27 @@ export const CONFIG = {
     offsetMax: 2.6,       //   close in, where the road bed keeps ground flat
     length: 4.4,          // normalised car length (m)
     poolPerVariant: 8,    // ring-buffer instances per car colour
+    // Muscle_car_* variants used for parked cars (short names resolve
+    // through MUSCLE_VARIANTS in carGeometry.js)
+    variants: ['red', 'black', 'yellow', 'blue'],
+    // chance a parked car gets a broken-down look: an NPC from the
+    // characters pack stands at the front bumper, apparently inspecting
+    // the engine
+    brokenChance: 0.35,
+    brokenNpcs: 3,        // distinct characters used for the scenes
   },
 
-  // ---- AI traffic (same GLB as the parked cars: Car1/Car2 subtrees,
-  //      plus campervan.glb paint variants) ----
+  // ---- AI traffic (muscle cars from muscle_car_low_poly.glb +
+  //      campervan.glb paint variants) ----
   traffic: {
     length: 4.4,          // normalised car length (m) — matches roadside cars
     vanLength: 4.7,       // traffic campervans match the player van scale
     vanVariants: ['blue', 'green', 'orange'], // paint variants used as traffic
                           //   vans (green exercises the rolled-variant fix)
-    capPerVariant: 6,     // instances per colour pool (4 pools now)
+    // Muscle_car_* variants driving around (short names → MUSCLE_VARIANTS).
+    // These REPLACE the old Car1/Car2 cartoon cars.
+    carVariants: ['red', 'blue', 'yellow', 'black', 'white', 'green'],
+    capPerVariant: 6,     // instances per colour pool (4 van + 6 car pools)
     sameDirCount: 4,      // cruising vehicles kept ahead in the player's lane
     oncomingCount: 4,     // oncoming vehicles kept ahead in the other lane
     // Traffic density setting (Settings → Traffic Density): scales the

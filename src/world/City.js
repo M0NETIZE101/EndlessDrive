@@ -27,6 +27,7 @@ import * as THREE from 'three';
 import { CONFIG } from '../config.js';
 import { makeRng } from '../utils/noise.js';
 import { clamp } from '../utils/math.js';
+import { extractNpcGeometry, NPC_NAMES } from './carGeometry.js';
 
 const C = CONFIG.city;
 const R = CONFIG.road;
@@ -61,10 +62,12 @@ const SKIN = new THREE.Color('#e0b08c');
 const PANTS = new THREE.Color('#3a3f4a');
 
 export class City {
-  constructor(buildingsGltf, carsGltf, cityPackGltf, world) {
+  constructor(buildingsGltf, carsGltf, cityPackGltf, world, npcsGltf = null) {
     this.world = world;
     this._buildingsScene = buildingsGltf?.scene ?? null; // extractProto source
     this._packScene = cityPackGltf?.scene ?? null;       // extractProto source
+    this._npcsScene = npcsGltf?.scene ?? null;           // NPC characters pack
+    this._npcGeos = new Map();                           // npcGeometry cache
     this._protos = new Map();  // extractProto cache — destination city reuses
     this.pools = {};       // name -> { mesh, next, cap, dirty, width, depth }
     this.glowPools = [];   // emissive lamp-head dots (paired with lights)
@@ -430,6 +433,24 @@ export class City {
     return { geometry: geo, lampOffsets };
   }
 
+  /**
+   * One character geometry from the NPC pack (cached) — shared by the
+   * city pools AND the delivery quest cast. Falls back to the procedural
+   * placeholder in _makeNPC when the pack asset didn't load.
+   */
+  npcGeometry(index, fallbackShirt = '#c94f4f') {
+    if (this._npcGeos.has(index)) return this._npcGeos.get(index);
+    let geo = null;
+    if (this._npcsScene) {
+      geo = extractNpcGeometry(this._npcsScene, NPC_NAMES[index % NPC_NAMES.length], 1.75);
+    }
+    if (!geo) {
+      geo = this._makeNPC(fallbackShirt, makeRng(0xC1700 ^ (index * 7919)));
+    }
+    this._npcGeos.set(index, geo);
+    return geo;
+  }
+
   /** Procedural low-poly pedestrian (~1.75 m), vertex-coloured. */
   _makeNPC(shirtHex, rng) {
     const parts = [];
@@ -608,11 +629,15 @@ export class City {
       console.warn('[city] no traffic asset — streetlights/streets disabled');
     }
 
-    // ---- NPCs (procedural placeholders, city-only by design) ----
+    // ---- NPCs (characters pack; falls back to the procedural
+    //      placeholders when the pack asset is missing) ----
+    // Pack allocation: indices 2-4 walk the city biome (0-1 belong to the
+    // roadside broken-down bystanders, 5-7 to the delivery quest cast,
+    // 10+ to traffic drivers).
     if (C.npcCount > 0) {
       for (let i = 0; i < NPC_SHIRTS.length; i++) {
-        const rng = makeRng(0xC1700 ^ (i * 7919));
-        this._makePool(`npc${i}`, this._makeNPC(NPC_SHIRTS[i], rng),
+        const geo = this.npcGeometry(i + 2, NPC_SHIRTS[i]);
+        this._makePool(`npc${i}`, geo,
           new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95 }),
           C.npcCount, true);
         built++;

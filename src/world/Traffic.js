@@ -1,11 +1,14 @@
 /**
  * Traffic.js — AI traffic along the road lanes.
  *
- * Variants come from two assets through the shared extraction in
- * carGeometry.js: the cartoon cars (Car1/Car2 in road_with_cars_cartoon_
- * style.glb) and the player campervan's paint variants (campervan.glb) —
- * the van variants are traffic members too, so the road feels populated
- * rather than "three clones". Missing subtrees log a warning and skip.
+ * Variants: muscle cars (muscle_car_low_poly.glb — the old Car1/Car2
+ * cartoon cars are retired) and the player campervan's paint variants
+ * (campervan.glb). Cars are GROUP-based, not InstancedMesh, because their
+ * wheels articulate: every car has 4 wheel meshes spinning with speed and
+ * the front pair steering into bends, plus a seated NPC driver from the
+ * characters pack (visible through the transparent glass). Vans keep one
+ * merged body mesh (campervan.glb has no separate wheel nodes — nothing to
+ * articulate) and no driver.
  *
  * Two populations, both keyed to ROAD ARC rather than world position so
  * hairpins and self-approaching road passes can't confuse them:
@@ -17,115 +20,172 @@
  *  - oncoming traffic in the other lane: constant cruise, they just pass
  *    by (the player is responsible for staying in their own lane).
  *
- * Vehicles live in small InstancedMesh pools per variant (ring-buffered
- * like every other pool in the world). Ring slots are EXPLICITLY evicted:
- * before a spawn overwrites a pool slot, any logical vehicle still holding
- * that (pool, slot) pair is removed first, so two vehicles can never fight
- * over one instance matrix.
- *
- * Pose is interpolated between road centreline samples (linear blend of
- * position + direction each frame from the continuous arc coordinate), so
- * cars glide instead of snapping block-by-block; yaw/pitch come from the
- * blended direction + ground sampling. Spawns land inside the spawn-ahead
- * window beyond fog range, and despawn happens behind the player — nothing
- * pops in view.
+ * Vehicles come from per-variant free lists (groups are built lazily up to
+ * cap, recycled on despawn — never allocated per frame). Spawns land
+ * inside the spawn-ahead window beyond fog range, and despawn happens
+ * behind the player — nothing pops in view.
  *
  * Toggling (Settings → Traffic) despawns everything and hides the meshes
- * cleanly; re-enabling respawns fresh. Pools and geometries are kept so
- * toggling is instant and allocation-free after the first build.
+ * cleanly; prototypes and groups are kept so toggling is instant and
+ * allocation-free after the first build.
  */
 import * as THREE from 'three';
 import { CONFIG } from '../config.js';
 import { makeRng } from '../utils/noise.js';
-import { extractCarGeometry, extractVanGeometry } from './carGeometry.js';
+import { extractMuscleCarParts, extractNpcGeometry, MUSCLE_VARIANTS, NPC_NAMES } from './carGeometry.js';
+import { extractVanGeometry } from './carGeometry.js';
+import { angleDelta, clamp } from '../utils/math.js';
 
 const T = CONFIG.traffic;
 const R = CONFIG.road;
 
-const _euler = new THREE.Euler();
-
 export class Traffic {
-  constructor(carsGltf, world, vansGltf = null) {
+  constructor(carsGltf, world, vansGltf = null, npcsGltf = null) {
     this.world = world;
+    this._scene = null;
     this.enabled = false;     // set via setEnabled(); spawns when true
-    this.pools = [];          // [{ mesh, next, cap, active, dirty }]
+    this.protos = [];         // [{ name, kind, make, cap, free, group? }]
     this.vehicles = [];       // active logical vehicles
     this.density = CONFIG.traffic.density; // 'low' | 'medium' | 'high'
     this._rng = makeRng(world.seed ^ 0x7ea41c);
-    this._scratch = {
-      m: new THREE.Matrix4(),
-      q: new THREE.Quaternion(),
-      pos: new THREE.Vector3(),
-      scale: new THREE.Vector3(1, 1, 1),
-    };
     this._ok = false;
-    this._buildPools(carsGltf, vansGltf);
+    this._buildProtos(carsGltf, vansGltf, npcsGltf);
   }
 
-  /** Extract the variant geometries once; logs — never a silent empty system. */
-  _buildPools(carsGltf, vansGltf) {
-    const geos = [];
-    if (carsGltf?.scene) {
-      geos.push(
-        ['car/red', extractCarGeometry(carsGltf.scene, 'Car1', T.length)],
-        ['car/green', extractCarGeometry(carsGltf.scene, 'Car2', T.length)],
-      );
-    } else {
-      console.warn('[traffic] no car asset — Car1/Car2 variants skipped');
-    }
-    if (vansGltf?.scene) {
-      for (const paint of T.vanVariants) {
-        geos.push([`van/${paint.toLowerCase()}`, extractVanGeometry(vansGltf.scene, paint, T.vanLength)]);
-      }
-    } else {
-      console.warn('[traffic] no campervan asset — van variants skipped');
+  /**
+   * Prototype builders. Cars return a group with named wheel meshes; the
+   * per-vehicle clones carry { wheels, frontWheels, wheelRadius } refs.
+   */
+  _buildProtos(carsGltf, vansGltf, npcsGltf) {
+    const bodyMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 });
+    const glassMat = new THREE.MeshStandardMaterial({
+      color: 0x39434a, roughness: 0.2, metalness: 0.4,
+      transparent: true, opacity: 0.35, depthWrite: false,
+    });
+
+    // ---- muscle cars (articulated: wheels + driver) ----
+    let carIdx = 0;
+    for (const shortName of T.carVariants) {
+      const nodeName = MUSCLE_VARIANTS[shortName] ?? shortName;
+      const parts = carsGltf?.scene
+        ? extractMuscleCarParts(carsGltf.scene, nodeName, T.length)
+        : null;
+      if (!parts) continue; // variant missing — logged by the extractor
+      const wheels = [];
+      const frontWheels = [];
+      // wheel diameter = pivot-centred bbox height; radius is half of it
+      const radius = parts.wheels.length
+        ? Math.max(0.05, parts.wheels[0].geo.boundingBox.getSize(new THREE.Vector3()).y / 2)
+        : 0.28;
+      // driver character — extracted once per prototype, shared by clones
+      const dGeo = npcsGltf?.scene
+        ? extractNpcGeometry(npcsGltf.scene, NPC_NAMES[(10 + carIdx) % NPC_NAMES.length], 1.7)
+        : null;
+      const make = () => {
+        const g = new THREE.Group();
+        const body = new THREE.Mesh(parts.body, bodyMat);
+        body.castShadow = true;
+        body.receiveShadow = true;
+        g.add(body);
+        if (parts.window) {
+          const glass = new THREE.Mesh(parts.window, glassMat);
+          glass.renderOrder = 2; // after the driver inside
+          g.add(glass);
+        }
+        const refs = [];
+        for (const w of parts.wheels) {
+          const wm = new THREE.Mesh(w.geo, bodyMat);
+          wm.castShadow = true;
+          wm.position.set(w.x, w.y, w.z);
+          wm.rotation.order = 'YXZ'; // yaw (steer) then spin
+          g.add(wm);
+          refs.push({ mesh: wm, front: w.front });
+          if (w.front) frontWheels.push(wm);
+          wheels.push(wm);
+        }
+        // seated driver from the characters pack (legs sink below the
+        // beltline; the transparent glass keeps them visible)
+        if (dGeo) {
+          const driver = new THREE.Mesh(dGeo, bodyMat);
+          // left-hand drive: baked car space has the driver side at +x;
+          // sunk + scaled so the seated pose reads through the glass
+          driver.position.set(0.32, -0.12, 0.12);
+          driver.rotation.y = Math.PI; // character faces -Z baked — flip forward
+          driver.scale.setScalar(0.72);
+          driver.castShadow = true;
+          g.add(driver);
+        }
+        g.userData.wheelRefs = refs;
+        g.userData.wheelRadius = radius;
+        g.visible = false;
+        return g;
+      };
+      this.protos.push({
+        name: `car/${shortName}`, kind: 'car', make,
+        cap: T.capPerVariant, free: [],
+      });
+      carIdx++;
     }
 
-    let built = 0;
-    for (const [name, geo] of geos) {
-      if (!geo) continue; // variant missing — the extractor already logged
-      const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 });
-      const mesh = new THREE.InstancedMesh(geo, material, T.capPerVariant);
-      mesh.count = 0;
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
-      mesh.frustumCulled = false;
-      mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-      mesh.visible = false; // until enabled
-      mesh.name = `traffic-${name}`;
-      this.pools.push({ mesh, next: 0, cap: T.capPerVariant, dirty: false });
-      built++;
+    // ---- campervans (merged body — no wheel nodes in the GLB) ----
+    if (vansGltf?.scene) {
+      for (const paint of T.vanVariants) {
+        const geo = extractVanGeometry(vansGltf.scene, paint, T.vanLength);
+        if (!geo) continue;
+        const make = () => {
+          const g = new THREE.Group();
+          const mesh = new THREE.Mesh(geo, bodyMat);
+          mesh.castShadow = true;
+          mesh.receiveShadow = true;
+          g.add(mesh);
+          g.visible = false;
+          return g;
+        };
+        this.protos.push({ name: `van/${paint.toLowerCase()}`, kind: 'van', make, cap: T.capPerVariant, free: [] });
+      }
     }
-    if (!built) {
-      console.warn('[traffic] no usable vehicle geometries — traffic disabled');
+
+    if (!this.protos.length) {
+      console.warn('[traffic] no usable vehicle prototypes — traffic disabled');
       return;
     }
-    console.log(`[traffic] ${built} variant pools (cars + campervans)`);
+    console.log(`[traffic] ${this.protos.length} vehicle prototypes (muscle cars + campervans)`);
     this._ok = true;
   }
 
   attach(scene) {
-    for (const p of this.pools) scene.add(p.mesh);
+    this._scene = scene;
+    for (const p of this.protos) {
+      for (const g of p.free) scene.add(g);
+    }
   }
 
-  /** Settings toggle — despawn/respawn cleanly, keep pools allocated. */
+  /** Take a group from the pool (or build one); caller positions it. */
+  _takeGroup(proto) {
+    let g = proto.free.pop();
+    if (!g) {
+      if (!this._scene) return null;
+      g = proto.make();
+      this._scene.add(g);
+    }
+    g.visible = true;
+    return g;
+  }
+
+  /** Return a vehicle's group to its pool and hide it. */
+  _recycle(v) {
+    v.group.visible = false;
+    v.proto.free.push(v.group);
+  }
+
+  /** Settings toggle — despawn/respawn cleanly, keep groups pooled. */
   setEnabled(on) {
     if (on === this.enabled || !this._ok) return;
     this.enabled = on;
     if (!on) {
-      // despawn: free every vehicle + instance
+      for (const v of this.vehicles) this._recycle(v);
       this.vehicles.length = 0;
       this._poolCursor = 0;
-      for (const p of this.pools) {
-        p.mesh.count = 0;
-        p.next = 0;
-        p.active = 0;
-        p.mesh.visible = false;
-        p.mesh.instanceMatrix.needsUpdate = true;
-      }
-    } else {
-      for (const p of this.pools) p.mesh.visible = true;
-      // update() refills the populations ahead of the player from here
     }
   }
 
@@ -141,66 +201,35 @@ export class Traffic {
   }
 
   /**
-   * L1: claim a ring slot in `pool` that no live vehicle owns. Removals
-   * zero-scale their instance, so reusing a freed slot is invisible; only
-   * when EVERY slot is owned does the current owner of pool.next get
-   * evicted — otherwise two vehicles would fight over one instance matrix
-   * (aliasing: two cars teleporting into the same body).
-   */
-  _claimSlot(pool) {
-    const owned = new Set();
-    for (const o of this.vehicles) if (o.pool === pool) owned.add(o.slot);
-    let slot = -1;
-    for (let k = 0; k < pool.cap; k++) {
-      const cand = (pool.next + k) % pool.cap;
-      if (!owned.has(cand)) { slot = cand; break; }
-    }
-    if (slot < 0) {
-      // all slots owned — evict pool.next's owner and take its slot
-      for (let i = this.vehicles.length - 1; i >= 0; i--) {
-        const o = this.vehicles[i];
-        if (o.pool === pool && o.slot === pool.next) {
-          this._hideInstance(o);
-          this.vehicles.splice(i, 1);
-          break;
-        }
-      }
-      slot = pool.next;
-    }
-    pool.next = (slot + 1) % pool.cap;
-    pool.mesh.count = Math.min(pool.mesh.count + 1, pool.cap);
-    pool.dirty = true;
-    return slot;
-  }
-
-  /**
-   * Zero-scale a vehicle's instance matrix on removal — a freed ring slot
-   * keeps its last matrix otherwise, leaving despawned cars visible.
-   */
-  _hideInstance(v) {
-    this._scratch.m.makeScale(0, 0, 0);
-    v.pool.mesh.setMatrixAt(v.slot, this._scratch.m);
-    v.pool.dirty = true;
-  }
-
-  /**
-   * Spawn a vehicle: prefer a pool whose ACTIVE instance count is under
-   * cap (round-robin), else overwrite the oldest slot via _claimSlot.
-   * (`pool.next < pool.cap` was almost always true because `next` wraps
-   * modulo cap — free-slot detection must count live vehicles instead.)
+   * Spawn a vehicle: round-robin across the prototypes; if the chosen
+   * proto is at cap, evict its OLDEST vehicle so the population can never
+   * exceed the pooled caps.
    */
   _spawn(playerS, sameDir) {
-    if (!this.pools.length) return null;
-    let pool = null;
-    for (let k = 0; k < this.pools.length; k++) {
-      const cand = this.pools[(this._poolCursor ?? 0) % this.pools.length];
-      this._poolCursor = ((this._poolCursor ?? 0) + 1) % this.pools.length;
-      if ((cand.active ?? 0) < cand.cap) { pool = cand; break; }
-      pool = cand; // all pools full — the slot claim will evict the old owner
+    if (!this.protos.length) return null;
+    // plain round-robin spreads vehicles across all prototypes (the old
+    // instanced pools did the same); a proto at cap evicts its oldest
+    // vehicle below instead of growing past its pooled groups
+    const proto = this.protos[(this._poolCursor ?? 0) % this.protos.length];
+    this._poolCursor = ((this._poolCursor ?? 0) + 1) % this.protos.length;
+    const active = this.vehicles.filter((v) => v.proto === proto).length;
+    let evicted = null;
+    if (active >= proto.cap && proto.free.length === 0) {
+      // oldest vehicle of this proto gives up its group
+      for (let i = 0; i < this.vehicles.length; i++) {
+        if (this.vehicles[i].proto === proto) { evicted = this.vehicles.splice(i, 1)[0]; break; }
+      }
     }
+    const group = evicted ? evicted.group : this._takeGroup(proto);
+    if (!group) return null;
     const v = {
-      pool,
-      slot: 0,
+      proto,
+      group,
+      wheels: group.userData.wheelRefs ?? [],
+      wheelRadius: group.userData.wheelRadius ?? 0.28,
+      spin: 0,
+      steer: 0,
+      lastYaw: 0,
       s: playerS + T.spawnAheadMin + this._rng() * (T.spawnAheadMax - T.spawnAheadMin),
       speed: T.speedMin + this._rng() * (T.speedMax - T.speedMin),
       baseSpeed: 0, // cruise target — set below, read by _followSpeed
@@ -209,7 +238,6 @@ export class Traffic {
       x: 0, z: 0, yaw: 0,
     };
     v.baseSpeed = v.speed;
-    v.slot = this._claimSlot(pool);
     return v;
   }
 
@@ -262,11 +290,6 @@ export class Traffic {
     if (!this._ok) return;
     const road = this.world.road;
 
-    // per-pool ACTIVE counts (free-slot detection in _spawn reads these;
-    // `next` wraps modulo cap so it can't answer "how full is this pool")
-    for (const p of this.pools) p.active = 0;
-    for (const v of this.vehicles) v.pool.active++;
-
     if (this.enabled) {
       // density setting scales the target populations live (no reload)
       const mult = this._densityMult;
@@ -286,20 +309,20 @@ export class Traffic {
       }
     }
 
-    // advance + write every active vehicle
+    // advance + pose every active vehicle
     for (let i = this.vehicles.length - 1; i >= 0; i--) {
       const v = this.vehicles[i];
       // despawn: behind the player, beyond the grown road, or toggled off
       const behind = v.s < playerS - T.despawnBehind;
       const tooFar = v.s > road.s - R.step * 4;
       if (!this.enabled || behind || tooFar) {
-        this._hideInstance(v);
+        this._recycle(v);
         this.vehicles.splice(i, 1);
         continue;
       }
       if (v.sameDir) {
         // nearest same-direction leader (another vehicle, or the player —
-        // L2: the player arc comes from road.sAt via World.update, not the
+        // the player arc comes from road.sAt via World.update, not the
         // coarse roadIndex × step estimate)
         let leadGap = Infinity, leadSpeed = v.baseSpeed;
         for (const o of this.vehicles) {
@@ -334,7 +357,7 @@ export class Traffic {
       }
 
       const pose = this._lanePose(v.s, v.sameDir);
-      if (!pose) { this._hideInstance(v); this.vehicles.splice(i, 1); continue; }
+      if (!pose) { this._recycle(v); this.vehicles.splice(i, 1); continue; }
       v.x = pose.x; v.z = pose.z; v.yaw = pose.yaw;
       v.y = this.world.heightAt(pose.x, pose.z);
       // ground conforming (sample along the travel heading)
@@ -342,36 +365,41 @@ export class Traffic {
       const hF = this.world.heightAt(pose.x + fx * 1.6, pose.z + fz * 1.6);
       const hB = this.world.heightAt(pose.x - fx * 1.6, pose.z - fz * 1.6);
       v.pitch = Math.atan2(hB - hF, 3.2);
-      this._writeInstance(v);
+      this._writeVehicle(v, dt);
     }
+  }
 
-    // flush instance buffers once per frame
-    for (const p of this.pools) {
-      if (p.dirty) {
-        p.mesh.instanceMatrix.needsUpdate = true;
-        p.dirty = false;
+  /** Pose the group + articulate wheels: spin with speed, steer into bends. */
+  _writeVehicle(v, dt) {
+    const g = v.group;
+    g.position.set(v.x, v.y + 0.02, v.z);
+    g.rotation.set(v.pitch, v.yaw, v.roll ?? 0, 'YXZ');
+    if (v.wheels.length) {
+      // wheel spin: advance angle by rolling distance (speed / radius)
+      v.spin += (v.speed / v.wheelRadius) * dt;
+      // steering: yaw rate → front wheel angle (damped, clamped to lock)
+      const yawRate = angleDelta(v.lastYaw, v.yaw) / Math.max(dt, 1e-4);
+      v.lastYaw = v.yaw;
+      const target = clamp(yawRate * 0.35, -0.5, 0.5);
+      v.steer += (target - v.steer) * Math.min(1, dt * 8);
+      for (const w of v.wheels) {
+        w.mesh.rotation.x = v.spin;
+        if (w.front) w.mesh.rotation.y = v.steer;
       }
     }
   }
 
-  _writeInstance(v) {
-    const s = this._scratch;
-    s.pos.set(v.x, v.y + 0.02, v.z);
-    s.q.setFromEuler(_euler.set(v.pitch, v.yaw, v.roll ?? 0, 'YXZ'));
-    s.m.compose(s.pos, s.q, s.scale);
-    v.pool.mesh.setMatrixAt(v.slot, s.m);
-    v.pool.dirty = true;
-  }
-
-  /** Release pool meshes + geometries (teardown/tests). */
+  /** Release vehicle groups + prototype geometries (teardown/tests). */
   dispose() {
-    for (const p of this.pools) {
-      p.mesh.parent?.remove(p.mesh);
-      p.mesh.geometry.dispose();
-      p.mesh.material.dispose();
+    for (const v of this.vehicles) {
+      v.group.parent?.remove(v.group);
     }
-    this.pools = [];
     this.vehicles = [];
+    for (const p of this.protos) {
+      for (const g of p.free) g.parent?.remove(g);
+      p.free = [];
+    }
+    this.protos = [];
     this._ok = false;
   }
 }

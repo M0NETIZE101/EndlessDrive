@@ -13,7 +13,7 @@
 import * as THREE from 'three';
 import { CONFIG } from '../config.js';
 import { clamp, damp, angleDelta } from '../utils/math.js';
-import { undoVanVariantRoll, VAN_VARIANTS, extractCarGeometry } from '../world/carGeometry.js';
+import { undoVanVariantRoll, VAN_VARIANTS, extractMuscleCarParts, MUSCLE_VARIANTS } from '../world/carGeometry.js';
 
 const V = CONFIG.van;
 const MODEL_BASE_YAW = Math.PI / 2; // asset's long axis is X, nose ends up on +Z
@@ -35,6 +35,9 @@ export class Campervan {
                              // old bicycle model that set it directly
     this.speed = 0;          // signed forward speed (fwdSpeed, m/s)
     this.wheelAngle = 0;
+    this.wheelRefs = null;   // muscle-car bodies expose their 4 wheel meshes
+    this.wheelSpin = 0;      // accumulated rolling angle (rad)
+    this.wheelRadius = 0.3;  // set by the model loaders
     this.pitch = 0;
     this.roll = 0;
     this.distance = 0;
@@ -65,12 +68,8 @@ export class Campervan {
    */
   _loadModel(gltf, paintName) {
     // garage swaps must not stack two bodies: drop the previous shell first
-    if (this.model) {
-      this.chassis.remove(this.model);
-      this.model.traverse((o) => {
-        if (o.isMesh) o.geometry.dispose();
-      });
-    }
+    // (also clears wheelRefs — van shells have no articulable wheels)
+    this._dropModel();
     const scene = gltf.scene;
     scene.updateMatrixWorld(true);
 
@@ -136,18 +135,20 @@ export class Campervan {
 
   /**
    * Garage support: swap the vehicle model cleanly. `id` is either a van
-   * paint ('blue'|'green'|'orange'|'red') or a traffic car ('car1'|'car2').
-   * The old model group is removed and disposed, the new one is baked
-   * through the same pipeline (roll fix → yaw → scale/ground/centre) and
-   * grounded with wheel clearance at the current position. Motion state is
-   * untouched — only the visual shell changes.
+   * paint ('blue'|'green'|'orange'|'red') or a muscle car paint
+   * ('muscle-red'|'muscle-blue'). The old model group is removed and
+   * disposed, the new one is baked through the same pipeline and grounded
+   * with wheel clearance at the current position. Motion state is
+   * untouched — only the visual shell changes. Muscle cars keep their four
+   * wheels as separate meshes (see _loadMuscleCarModel) so they spin and
+   * steer; the campervan GLB has no wheel nodes, so its wheels stay merged.
    */
   setVehicle(id, assets) {
     const paint = ['blue', 'green', 'orange', 'red'].includes(id) ? id : null;
     if (paint) {
       this._loadModel(assets.vanGltf, paint);
-    } else if (id === 'car1' || id === 'car2') {
-      this._loadCarModel(assets.carsGltf, id);
+    } else if (id.startsWith('muscle-')) {
+      this._loadMuscleCarModel(assets.carsGltf, id.slice(7));
     } else {
       return false;
     }
@@ -155,25 +156,65 @@ export class Campervan {
     return true;
   }
 
-  /** Cartoon-car body for the garage (Car1/Car2 via the shared extractor). */
-  _loadCarModel(carsGltf, id) {
+  /**
+   * Muscle-car body for the garage (muscle_car_low_poly.glb). Unlike the
+   * merged van shells, this one keeps its four wheel meshes — update()
+   * spins them with speed and steers the front pair with wheelAngle.
+   */
+  _loadMuscleCarModel(carsGltf, paintName) {
+    this._dropModel();
+    const nodeName = MUSCLE_VARIANTS[paintName];
+    const parts = nodeName && carsGltf?.scene
+      ? extractMuscleCarParts(carsGltf.scene, nodeName, V.length)
+      : null;
+    if (!parts) {
+      console.warn(`[van] no muscle car variant "${paintName}" — keeping current body`);
+      return false;
+    }
+    const bodyMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 });
+    const glassMat = new THREE.MeshStandardMaterial({
+      color: 0x39434a, roughness: 0.2, metalness: 0.4,
+      transparent: true, opacity: 0.35, depthWrite: false,
+    });
+    const model = new THREE.Group();
+    const body = new THREE.Mesh(parts.body, bodyMat);
+    body.castShadow = true;
+    body.receiveShadow = true;
+    model.add(body);
+    if (parts.window) {
+      const glass = new THREE.Mesh(parts.window, glassMat);
+      glass.renderOrder = 2;
+      model.add(glass);
+    }
+    this.wheelRefs = [];
+    for (const w of parts.wheels) {
+      const wm = new THREE.Mesh(w.geo, bodyMat);
+      wm.castShadow = true;
+      wm.position.set(w.x, w.y, w.z);
+      wm.rotation.order = 'YXZ'; // yaw (steer) then spin
+      model.add(wm);
+      this.wheelRefs.push({ mesh: wm, front: w.front });
+    }
+    this.wheelRadius = parts.wheels.length
+      ? Math.max(0.05, parts.wheels[0].geo.boundingBox.getSize(new THREE.Vector3()).y / 2)
+      : 0.3;
+    this.wheelSpin = 0;
+    this.modelYaw = 0; // extractor bakes nose on +Z already
+    this.model = model;
+    this.chassis.add(model);
+    return true;
+  }
+
+  /** Remove + dispose the current body (shared by every model loader). */
+  _dropModel() {
     if (this.model) {
       this.chassis.remove(this.model);
       this.model.traverse((o) => {
         if (o.isMesh) o.geometry.dispose();
       });
+      this.model = null;
     }
-    const geo = extractCarGeometry(carsGltf.scene, id === 'car1' ? 'Car1' : 'Car2', CONFIG.traffic.length);
-    if (!geo) return false;
-    const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 }));
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    const model = new THREE.Group();
-    model.add(mesh);
-    this.modelYaw = 0;
-    this.model = model;
-    this.chassis.add(model);
-    return true;
+    this.wheelRefs = null; // van shells have no articulable wheels
   }
 
   place(spawn) {
@@ -237,6 +278,22 @@ export class Campervan {
     if (dt > V.maxDt) steps = Math.min(4, Math.ceil(dt / V.maxDt));
     const h = dt / steps;
     for (let s = 0; s < steps; s++) this._step(h, input, autopilot);
+    this._updateWheels(dt);
+  }
+
+  /**
+   * Wheel articulation for the muscle-car bodies (the campervan GLB has
+   * no separate wheel nodes, so its wheels stay merged and this no-ops).
+   * Spin follows the rolling distance (speed / radius); the front pair
+   * steers with the same smoothed wheelAngle the physics uses.
+   */
+  _updateWheels(dt) {
+    if (!this.wheelRefs?.length) return;
+    this.wheelSpin += (this.speed / this.wheelRadius) * dt;
+    for (const w of this.wheelRefs) {
+      w.mesh.rotation.x = this.wheelSpin;
+      if (w.front) w.mesh.rotation.y = this.wheelAngle;
+    }
   }
 
   /** One physics sub-step of at most V.maxDt seconds. */

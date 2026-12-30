@@ -266,6 +266,18 @@ export class Terrain {
           ? roadY[i]
           : roadY[i] + (base - roadY[i]) * (1 - bedCut[i]);
       }
+      // town strip + destination city flattens — MUST match heightAt() or
+      // the baked ground sits at natural height while buildings, streets
+      // and the van use the flattened level (buildings floating in the
+      // air). The cached road query only searched ~27 m, so a city-flatten
+      // vertex needs its own 60 m search when the cache missed.
+      const cw = this.cityWeight(x, z);
+      if (cw > 0.35) {
+        const n = roadNear[i] >= 0 ? near : road.nearest(x, z, 60);
+        if (n) h += (n.roadY - 0.02 - h) * smoothstep(0.35, 0.55, cw) * smoothstep(55, 36, n.dist);
+      }
+      const df = this.world.destination?.flattenAt(x, z);
+      if (df) h += (df.y - h) * df.w;
       pos.setY(i, h);
     }
 

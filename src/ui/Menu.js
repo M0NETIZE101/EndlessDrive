@@ -27,7 +27,7 @@ const BIOMES = [
   { id: 'city',   label: '🏙 CITY (DEMO)' }, // rare biome — forced at spawn
 ];
 
-const VEHICLE_IDS = ['blue', 'green', 'orange', 'red', 'car1', 'car2'];
+const VEHICLE_IDS = ['blue', 'green', 'orange', 'red', 'muscle-red', 'muscle-blue'];
 
 // start location: the highway start line, or the destination city's exit
 const START_ATS = [
